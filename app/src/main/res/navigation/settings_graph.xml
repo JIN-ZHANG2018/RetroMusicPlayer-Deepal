@@ -75,6 +75,38 @@
             app:launchSingleTop="true"
             app:popEnterAnim="@anim/retro_fragment_close_enter"
             app:popExitAnim="@anim/retro_fragment_close_exit" />
+
+        <action
+            android:id="@+id/action_mainSettingsFragment_to_hudSettingsFragment"
+            app:destination="@id/hudSettingsFragment"
+            app:enterAnim="@anim/retro_fragment_open_enter"
+            app:exitAnim="@anim/retro_fragment_open_exit"
+            app:popEnterAnim="@anim/retro_fragment_close_enter"
+            app:popExitAnim="@anim/retro_fragment_close_exit" />
+
+        <action
+            android:id="@+id/action_mainSettingsFragment_to_hudCastSettingsFragment"
+            app:destination="@id/hudCastSettingsFragment"
+            app:enterAnim="@anim/retro_fragment_open_enter"
+            app:exitAnim="@anim/retro_fragment_open_exit"
+            app:popEnterAnim="@anim/retro_fragment_close_enter"
+            app:popExitAnim="@anim/retro_fragment_close_exit" />
+
+        <action
+            android:id="@+id/action_mainSettingsFragment_to_playerOverlaySettingsFragment"
+            app:destination="@id/playerOverlaySettingsFragment"
+            app:enterAnim="@anim/retro_fragment_open_enter"
+            app:exitAnim="@anim/retro_fragment_open_exit"
+            app:popEnterAnim="@anim/retro_fragment_close_enter"
+            app:popExitAnim="@anim/retro_fragment_close_exit" />
+
+        <action
+            android:id="@+id/action_mainSettingsFragment_to_carModeSettingsFragment"
+            app:destination="@id/carModeSettingsFragment"
+            app:enterAnim="@anim/retro_fragment_open_enter"
+            app:exitAnim="@anim/retro_fragment_open_exit"
+            app:popEnterAnim="@anim/retro_fragment_close_enter"
+            app:popExitAnim="@anim/retro_fragment_close_exit" />
     </fragment>
 
     <fragment
@@ -117,4 +149,24 @@
         android:name="code.name.monkey.retromusic.fragments.backup.BackupFragment"
         android:label="About" />
 
+
+    <fragment
+        android:id="@+id/hudSettingsFragment"
+        android:name="code.name.monkey.retromusic.fragments.settings.HudSettingsFragment"
+        android:label="HUD Lyrics" />
+
+    <fragment
+        android:id="@+id/hudCastSettingsFragment"
+        android:name="code.name.monkey.retromusic.fragments.settings.HudCastSettingsFragment"
+        android:label="HUD Lyrics" />
+
+    <fragment
+        android:id="@+id/playerOverlaySettingsFragment"
+        android:name="code.name.monkey.retromusic.fragments.settings.PlayerOverlaySettingsFragment"
+        android:label="Playback card" />
+
+    <fragment
+        android:id="@+id/carModeSettingsFragment"
+        android:name="code.name.monkey.retromusic.fragments.settings.CarModeSettingsFragment"
+        android:label="Car Mode" />
 </navigation>

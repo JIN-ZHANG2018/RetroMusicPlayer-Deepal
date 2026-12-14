@@ -32,7 +32,13 @@ import code.name.monkey.retromusic.ARTIST_SONG_SORT_ORDER
 import code.name.monkey.retromusic.ARTIST_SORT_ORDER
 import code.name.monkey.retromusic.AUDIO_FADE_DURATION
 import code.name.monkey.retromusic.AUTO_DOWNLOAD_IMAGES_POLICY
+import code.name.monkey.retromusic.AUTO_PLAY_ON_LAUNCH
+import code.name.monkey.retromusic.AUTO_PLAY_THEN_HOME
+import code.name.monkey.retromusic.ONLINE_LYRICS_MATCH
+import code.name.monkey.retromusic.DUCK_LEVEL
+import code.name.monkey.retromusic.DUCK_ON_NAVIGATION
 import code.name.monkey.retromusic.App
+import code.name.monkey.retromusic.service.PlaybackDuck
 import code.name.monkey.retromusic.BLACK_THEME
 import code.name.monkey.retromusic.BLUETOOTH_PLAYBACK
 import code.name.monkey.retromusic.BLURRED_ALBUM_ART
@@ -136,6 +142,11 @@ import java.io.File
 
 
 object PreferenceUtil {
+    /** 导航播报压低音量的默认值与上下限（0.1~0.6，避免压到听不见或等于没压） */
+    const val DEFAULT_DUCK_LEVEL = PlaybackDuck.DEFAULT_LEVEL
+    const val MIN_DUCK_LEVEL = PlaybackDuck.MIN_LEVEL
+    const val MAX_DUCK_LEVEL = PlaybackDuck.MAX_LEVEL
+
     private val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(App.getContext())
 
     val defaultCategories = listOf(
@@ -785,6 +796,61 @@ object PreferenceUtil {
     var showLyrics: Boolean
         get() = sharedPreferences.getBoolean(SHOW_LYRICS, false)
         set(value) = sharedPreferences.edit { putBoolean(SHOW_LYRICS, value) }
+
+    /**
+     * 打开 App 时是否从上次停止的位置继续播放。
+     *
+     * 默认开启：车机场景下点火即走，期望音乐自动接上，而不是每次都要点一下播放。
+     */
+    var autoPlayOnLaunch: Boolean
+        get() = sharedPreferences.getBoolean(AUTO_PLAY_ON_LAUNCH, true)
+        set(value) = sharedPreferences.edit {
+            putBoolean(AUTO_PLAY_ON_LAUNCH, value)
+            // 「播放后返回桌面」依赖自动续播，续播关掉这项就没有意义了，一并清掉，
+            // 免得下次打开续播时它又悄悄生效
+            if (!value) putBoolean(AUTO_PLAY_THEN_HOME, false)
+        }
+
+    /**
+     * 冷启动自动续播后是否延时退回桌面（App 不退出，继续后台播放）。
+     *
+     * 只有 [autoPlayOnLaunch] 打开时才允许为 true。
+     */
+    var autoPlayThenHome: Boolean
+        get() = sharedPreferences.getBoolean(AUTO_PLAY_THEN_HOME, false) &&
+            sharedPreferences.getBoolean(AUTO_PLAY_ON_LAUNCH, true)
+        set(value) = sharedPreferences.edit {
+            putBoolean(AUTO_PLAY_THEN_HOME, value && autoPlayOnLaunch)
+        }
+
+    /**
+     * 本地没有歌词时，是否自动联网（网易云）匹配并缓存。
+     *
+     * 默认开启：车机场景下用户不会专门去点「匹配歌词」。
+     */
+    var onlineLyricsMatch: Boolean
+        get() = sharedPreferences.getBoolean(ONLINE_LYRICS_MATCH, true)
+        set(value) = sharedPreferences.edit { putBoolean(ONLINE_LYRICS_MATCH, value) }
+
+    /**
+     * 导航播报时是否「压低音量」而不是「暂停」。
+     *
+     * 默认开启：车机上导航播报通常只有两三秒，暂停再恢复既打断节奏，
+     * 也会让 HUD 歌词反复断流；压低音量听感更接近原车机。
+     */
+    var duckOnNavigation: Boolean
+        get() = sharedPreferences.getBoolean(DUCK_ON_NAVIGATION, true)
+        set(value) = sharedPreferences.edit { putBoolean(DUCK_ON_NAVIGATION, value) }
+
+    /**
+     * 压低到正常音量的比例（0.1~0.6），默认 0.3。
+     */
+    var duckLevel: Float
+        get() = sharedPreferences.getFloat(DUCK_LEVEL, DEFAULT_DUCK_LEVEL)
+            .coerceIn(MIN_DUCK_LEVEL, MAX_DUCK_LEVEL)
+        set(value) = sharedPreferences.edit {
+            putFloat(DUCK_LEVEL, value.coerceIn(MIN_DUCK_LEVEL, MAX_DUCK_LEVEL))
+        }
 
     val rememberLastTab: Boolean
         get() = sharedPreferences.getBoolean(REMEMBER_LAST_TAB, true)

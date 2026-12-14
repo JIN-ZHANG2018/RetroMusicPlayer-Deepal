@@ -22,6 +22,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.BROADCAST_STICKY" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission
@@ -32,6 +34,14 @@
         android:name="android.permission.BLUETOOTH_CONNECT"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="s" />
+    <!--
+        读取歌曲同目录的 .lrc 用的。Android 11 起 .lrc 属于「非媒体文件」，
+        只有 READ_MEDIA_AUDIO 是读不到的，File.exists() 会一律返回 false——
+        车机上「明明有同名 lrc 却不出词」就是它。可选授权，不授也能手动关联单个文件。
+    -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <application
         android:name=".App"
@@ -306,6 +316,24 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/app_widget_circle_info" />
         </receiver>
+
+        <service
+            android:name=".hud.HudOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Synced lyric overlay projected onto the car AR-HUD" />
+        </service>
+
+        <service
+            android:name=".overlay.PlayerOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Draggable playback card with controls, shown over the head unit home screen" />
+        </service>
 
         <service
             android:name=".service.MusicService"

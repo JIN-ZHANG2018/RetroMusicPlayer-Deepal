@@ -396,6 +396,11 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
         })
     }
 
+    /** 重新扫描本地歌曲之后刷新曲库 */
+    fun refreshLibrary() {
+        libraryViewModel.reloadAll()
+    }
+
     val navigationView get() = binding.navigationView
 
     val slidingPanel get() = binding.slidingPanel

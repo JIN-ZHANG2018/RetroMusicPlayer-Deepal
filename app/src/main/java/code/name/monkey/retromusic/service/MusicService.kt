@@ -57,6 +57,7 @@ import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import androidx.media.MediaBrowserServiceCompat
 import androidx.preference.PreferenceManager
 import code.name.monkey.appthemehelper.util.VersionUtils
+import code.name.monkey.retromusic.ACTION_LYRICS_BINDING_CHANGED
 import code.name.monkey.retromusic.ALBUM_ART_ON_LOCK_SCREEN
 import code.name.monkey.retromusic.BLURRED_ALBUM_ART
 import code.name.monkey.retromusic.BuildConfig
@@ -82,6 +83,12 @@ import code.name.monkey.retromusic.glide.BlurTransformation
 import code.name.monkey.retromusic.glide.RetroGlideExtension.getSongModel
 import code.name.monkey.retromusic.glide.RetroGlideExtension.songCoverOptions
 import code.name.monkey.retromusic.helper.ShuffleHelper.makeShuffleList
+import code.name.monkey.retromusic.hud.DeepalHudClient
+import code.name.monkey.retromusic.hud.DeepalHudProtocol
+import code.name.monkey.retromusic.hud.HudCastConfigStore
+import code.name.monkey.retromusic.hud.HudLyricLoader
+import code.name.monkey.retromusic.hud.LyricCastCache
+import code.name.monkey.retromusic.lyrics.OnlineLyricsFiller
 import code.name.monkey.retromusic.model.Song
 import code.name.monkey.retromusic.model.Song.Companion.emptySong
 import code.name.monkey.retromusic.model.smartplaylist.AbsSmartPlaylist
@@ -111,6 +118,7 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.request.target.CustomTarget
 import com.bumptech.glide.request.target.Target
 import com.bumptech.glide.request.transition.Transition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers.Default
 import kotlinx.coroutines.Dispatchers.IO
@@ -359,9 +367,25 @@ class MusicService : MediaBrowserServiceCompat(),
         mPackageValidator = PackageValidator(this, R.xml.allowed_media_browser_callers)
         mMusicProvider.setMusicService(this)
         storage = PersistentStorage.getInstance(this)
+
+        // 冷启动时若开关仍然开着，直接把逐句轮询挂起来
+        syncHudCastTicker()
+        // TCP 通道要单独拉起：它不靠轮询触发，连接本身就是常驻的
+        applyHudTcpConfig()
+        // 熄火/关机前把进度落盘、并清掉 HUD 上的最后一句
+        registerShutdownReceiver()
+        startProgressAutoSaver()
     }
 
     override fun onDestroy() {
+        serviceDestroyed = true
+        stopHudCastTicker()
+        stopProgressAutoSaver()
+        if (shutdownReceiverRegistered) {
+            runCatching { unregisterReceiver(shutdownReceiver) }
+            shutdownReceiverRegistered = false
+        }
+        DeepalHudClient.stop()
         LocalBroadcastManager.getInstance(this).unregisterReceiver(widgetIntentReceiver)
         LocalBroadcastManager.getInstance(this).unregisterReceiver(updateFavoriteReceiver)
         unregisterReceiver(lockScreenReceiver)
@@ -390,6 +414,94 @@ class MusicService : MediaBrowserServiceCompat(),
 
     private fun acquireWakeLock() {
         wakeLock?.acquire(30000)
+    }
+
+    // ------------------------------------------------------------ 熄火 / 关机收尾
+
+    private var shutdownReceiverRegistered = false
+
+    /** 服务已经销毁：定时任务看到它就别再动了 */
+    @Volatile
+    private var serviceDestroyed = false
+
+    private val shutdownReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val action = intent.action ?: return
+            if (action == Intent.ACTION_SHUTDOWN || action == ACTION_QUICKBOOT_POWEROFF) {
+                onDeviceShuttingDown()
+            }
+        }
+    }
+
+    private fun registerShutdownReceiver() {
+        if (shutdownReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SHUTDOWN)
+            // 部分车机走「快速关机」路径，只发下面这个私有 action
+            addAction(ACTION_QUICKBOOT_POWEROFF)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                shutdownReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            shutdownReceiverRegistered = true
+        }
+    }
+
+    /**
+     * 熄火/关机前的收尾。
+     *
+     * 这条广播是系统给的最后一刻机会，之后进程随时会被直接杀掉，
+     * 所以只做三件必须做完的事：把进度落盘、停掉歌词轮询、清空 HUD 再断开。
+     * 队列本身（放到第几首）在切歌时已经存过，不在这里重复写。
+     *
+     * 队列为空或从未播放时也照样执行：此时 savePositionInTrack 只是写 0，
+     * 不影响下次冷启动的恢复逻辑。
+     */
+    private fun onDeviceShuttingDown() {
+        runCatching { savePositionInTrack() }
+        runCatching { savePosition() }
+        runCatching { stopHudCastTicker() }
+        // 先发一帧「空词」再断开，否则 HUD 会一直停在最后一句上，
+        // 下次上车看着像卡死了
+        runCatching { DeepalHudClient.stopWithClear() }
+
+        // 兜底：万一收到了关机广播但机器其实没关（系统更新、休眠被拦），
+        // 别让 HUD 通道就这么永久哑掉——5 秒后若进程还活着就重新拉起。
+        // 真关机的话这个定时器根本没机会跑。
+        uiThreadHandler?.postDelayed({
+            if (!serviceDestroyed) runCatching { refreshHudCast() }
+        }, SHUTDOWN_RECOVER_DELAY_MS)
+    }
+
+    // ------------------------------------------------------------ 进度自动落盘
+
+    /**
+     * 定时把当前播放位置写进 SharedPreferences。
+     *
+     * 原先只在暂停/切歌时保存，熄火直接断电的话播放位置会退回到上一次保存点；
+     * 有了这一份 5 秒粒度的兜底，即使关机广播没赶上，最多也只丢几秒。
+     */
+    private val progressAutoSaver = object : Runnable {
+        override fun run() {
+            if (isPlaying && songProgressMillis > 0) {
+                runCatching { savePositionInTrack() }
+            }
+            uiThreadHandler?.postDelayed(this, PROGRESS_SAVE_INTERVAL_MS)
+        }
+    }
+
+    private fun startProgressAutoSaver() {
+        val handler = uiThreadHandler ?: return
+        handler.removeCallbacks(progressAutoSaver)
+        handler.postDelayed(progressAutoSaver, PROGRESS_SAVE_INTERVAL_MS)
+    }
+
+    private fun stopProgressAutoSaver() {
+        uiThreadHandler?.removeCallbacks(progressAutoSaver)
     }
 
     private var pausedByZeroVolume = false
@@ -567,6 +679,26 @@ class MusicService : MediaBrowserServiceCompat(),
         }
         handleAndSendChangeInternal(SHUFFLE_MODE_CHANGED)
         notifyChange(QUEUE_CHANGED)
+    }
+
+    /**
+     * 供播放悬浮窗使用的「三态播放模式」设置。
+     *
+     * 为什么不直接改 `repeatMode` / `shuffleMode` 字段：
+     * - `repeatMode` 的 setter 是 private，改它要走属性赋值以保证持久化与 prepareNext；
+     * - shuffle 必须走 [setShuffleMode]，否则不会重建 / 还原播放队列。
+     *
+     * @param shuffle true = 随机播放
+     * @param repeat [REPEAT_MODE_NONE] / [REPEAT_MODE_ALL] / [REPEAT_MODE_THIS]
+     */
+    fun applyPlayMode(shuffle: Boolean, repeat: Int) {
+        val targetShuffle = if (shuffle) SHUFFLE_MODE_SHUFFLE else SHUFFLE_MODE_NONE
+        if (shuffleMode != targetShuffle) {
+            setShuffleMode(targetShuffle)
+        }
+        if (repeatMode != repeat) {
+            repeatMode = repeat
+        }
     }
 
     private fun getSongAt(position: Int): Song {
@@ -769,6 +901,7 @@ class MusicService : MediaBrowserServiceCompat(),
 
     override fun onPlayStateChanged() {
         notifyChange(PLAY_STATE_CHANGED)
+        syncHudCastTicker()
     }
 
     override fun onUnbind(intent: Intent): Boolean {
@@ -820,6 +953,11 @@ class MusicService : MediaBrowserServiceCompat(),
         playbackManager.pause(force) {
             notifyChange(PLAY_STATE_CHANGED)
         }
+        // 暂停时也把队列位置与歌曲内进度落盘。
+        // 原来只在切歌时保存，导致「暂停后关闭 App」会退回到切歌那一刻的位置，
+        // 与「从上次停下的地方继续播放」的预期不符。
+        savePosition()
+        savePositionInTrack()
     }
 
     @Synchronized
@@ -1088,6 +1226,12 @@ class MusicService : MediaBrowserServiceCompat(),
             .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, null)
             .putLong(MediaMetadataCompat.METADATA_KEY_NUM_TRACKS, playingQueue.size.toLong())
 
+        // 车机 HUD 的歌词走独立 TCP，不占用元数据里任何字段。
+        // 这里只做一件事：这首歌的歌词如果还没读过，就在后台读一次。
+        if (hudCastEnabled() && song.id != -1L) {
+            loadHudCastLyrics(song)
+        }
+
         // We must send the album art in METADATA_KEY_ALBUM_ART key on A13+ or
         // else album art is blurry in notification
         if (isAlbumArtOnLockScreen || VersionUtils.hasT()) {
@@ -1135,6 +1279,231 @@ class MusicService : MediaBrowserServiceCompat(),
         }
     }
 
+    // ------------------------------------------------------------ HUD 歌词（直连 HUD 域 TCP）
+
+    /**
+     * 轮询间隔：250ms 足够跟上换行。
+     *
+     * 不用播放状态回调来决定启停——ExoPlayer 的 `onPlaybackStateChanged` 在
+     * `STATE_READY` 时就回调了，那一刻 `isPlaying` 还是 false。
+     * 若按状态启停，轮询会在「刚开始播」这一瞬间被判为不该跑，之后再没人拉起它。
+     * 所以改成常驻轮询、自己在每一拍里判断该不该干活。
+     */
+    private val hudCastTicker = object : Runnable {
+        override fun run() {
+            if (!hudCastTickerRunning) return
+            if (!hudCastEnabled()) {
+                hudCastTickerRunning = false
+                return
+            }
+            if (isPlaying) {
+                tickHudCast()
+                uiThreadHandler?.postDelayed(this, HUD_CAST_TICK_MS)
+            } else {
+                // 暂停时也要走一次：必须把 state 变化告诉车机，
+                // 否则 HUD 会以为还在放，继续往下滚。
+                tickHudCastIdle()
+                uiThreadHandler?.postDelayed(this, HUD_CAST_IDLE_TICK_MS)
+            }
+        }
+    }
+
+    private var hudCastTickerRunning = false
+
+    private fun hudCastEnabled(): Boolean = HudCastConfigStore.isEnabled(this)
+
+    /**
+     * 把开关状态推给客户端。关掉时会立刻断开连接。
+     */
+    fun applyHudTcpConfig() {
+        DeepalHudClient.configure(
+            enabled = hudCastEnabled(),
+            // 留空 = 按 192.168.0.100 → 192.168.0.16 → 172.30.100.1 自动探测。
+            // 实测 SL03 落在 192.168.0.16，探测会自己走到那一台，不必让用户选。
+            hostOverride = "",
+            // 蓝牙(4)：这台 HUD 上蓝牙来源是实测能正常显示歌词的那一种
+            sourceType = DeepalHudProtocol.TYPE_BLUETOOTH,
+        )
+    }
+
+    /** 设置页改动开关后调用：同步轮询状态并重连 */
+    fun refreshHudCast() {
+        syncHudCastTicker()
+        applyHudTcpConfig()
+    }
+
+    /**
+     * 手动关联/取消关联歌词文件后调用。
+     *
+     * 丢掉已缓存的「这首歌有没有词」的结论，立刻重读一次并推出去，
+     * 这样当前正在放的歌不用等切歌就能看到效果。
+     */
+    fun onLyricsBindingChanged() {
+        LyricCastCache.reset()
+        lastHudCastFingerprint = null
+        if (!hudCastEnabled()) return
+        uiThreadHandler?.post {
+            if (isPlaying) tickHudCast() else tickHudCastIdle()
+        }
+    }
+
+    private fun syncHudCastTicker() {
+        if (hudCastEnabled()) startHudCastTicker() else stopHudCastTicker()
+    }
+
+    private fun startHudCastTicker() {
+        if (hudCastTickerRunning) return
+        val handler = uiThreadHandler ?: return
+        hudCastTickerRunning = true
+        handler.removeCallbacks(hudCastTicker)
+        handler.postDelayed(hudCastTicker, HUD_CAST_TICK_MS)
+    }
+
+    private fun stopHudCastTicker() {
+        hudCastTickerRunning = false
+        uiThreadHandler?.removeCallbacks(hudCastTicker)
+        lastHudCastFingerprint = null
+    }
+
+    /**
+     * 一拍：把「当前句 + 下一句」推给车机。
+     *
+     * 歌词是后台异步读的，所以这里**每一拍都要问一句「读了吗」**。
+     * 早先这一步只挂在元数据构建里，而媒体会话不会为同一首歌重建第二次——
+     * 于是「放完一轮停住、再重新开始播放」时永远等不到那次加载，
+     * 结果就是 TCP 一直连着、帧数却停在原地，HUD 上没有歌词。
+     */
+    private fun tickHudCast() {
+        val song = currentSong
+        if (song.id == -1L) return
+
+        if (LyricCastCache.needsLoad(song.id)) {
+            loadHudCastLyrics(song)
+            return
+        }
+
+        val pair = LyricCastCache.linePairAt(song.id, songProgressMillis.toLong())
+        if (pair == null) {
+            // 读过了但确实没有可用歌词：也要发一帧空词。
+            // 否则 HUD 会一直停在上一首的最后一句上，看起来像「卡住了」。
+            pushHudTcp(song, "", "")
+            return
+        }
+        pushHudTcp(song, pair.first, pair.second)
+    }
+
+    /**
+     * 暂停/空闲时的一拍。
+     *
+     * 只走 TCP：车机必须知道「现在停了」，否则 HUD 会按原来的节奏继续往下滚。
+     */
+    private fun tickHudCastIdle() {
+        if (!hudCastEnabled()) return
+        val song = currentSong
+        if (song.id == -1L) {
+            DeepalHudClient.push(PlaybackStateCompat.STATE_NONE, "", "", "")
+            return
+        }
+        // 空闲时也可能刚好是「刚切歌、还在读歌词」，顺手把加载推进一下
+        if (LyricCastCache.needsLoad(song.id)) {
+            loadHudCastLyrics(song)
+            return
+        }
+        val pair = LyricCastCache.linePairAt(song.id, songProgressMillis.toLong())
+        pushHudTcp(song, pair?.first ?: "", pair?.second ?: "")
+    }
+
+    /** 上一帧 TCP 歌词的指纹，避免每 250ms 重发同一句 */
+    private var lastHudCastFingerprint: String? = null
+
+    /**
+     * 在线匹配缺失歌词。
+     *
+     * 只在这首歌完全没有本地来源时才会真的发请求；
+     * 下载成功后清掉 HUD 缓存并广播，让正在显示歌词的界面立刻换成新词。
+     */
+    private fun maybeFillOnlineLyrics(song: Song) {
+        if (song.id == -1L) return
+        OnlineLyricsFiller.fillIfMissing(this, song) { success ->
+            if (!success) return@fillIfMissing
+            LyricCastCache.reset()
+            lastHudCastFingerprint = null
+            LocalBroadcastManager.getInstance(this)
+                .sendBroadcast(Intent(ACTION_LYRICS_BINDING_CHANGED))
+            if (hudCastEnabled()) {
+                if (isPlaying) tickHudCast() else tickHudCastIdle()
+            }
+        }
+    }
+
+    /**
+     * 把一句歌词推给车机。
+     *
+     * 这是深蓝 OS 4.0 里 HUD 歌词**真实的实现方式**（见 [DeepalHudProtocol]）：
+     * 车机自己不做「读元数据」这件事，它只接收这条 TCP 上推过来的
+     * 「当前句 + 下一句」，再投影到挡风玻璃。
+     *
+     * `playState` 直接复用 PlaybackStateCompat 的 state 常量——车机侧的
+     * `LyricPlayState` 枚举值与它逐个对齐（0/1/2/3…），不是巧合。
+     */
+    private fun pushHudTcp(song: Song, currentLine: String, nextLine: String) {
+        val state = when {
+            !isPlaying -> PlaybackStateCompat.STATE_PAUSED
+            else -> PlaybackStateCompat.STATE_PLAYING
+        }
+        val fingerprint = "$state|${song.id}|$currentLine|$nextLine"
+        if (fingerprint == lastHudCastFingerprint) return
+        lastHudCastFingerprint = fingerprint
+
+        DeepalHudClient.push(
+            playState = state,
+            songTitle = song.title,
+            currentLine = currentLine,
+            nextLine = nextLine,
+        )
+    }
+
+    /** 设置页自检用：TCP 通道此刻到底连上了没有 */
+    fun currentHudTcpStatus(): DeepalHudClient.Status = DeepalHudClient.status()
+
+    /** 设置页自检用：此刻要推给车机的那一对句子 */
+    fun currentHudLinePair(): Pair<String, String>? {
+        val song = currentSong
+        if (song.id == -1L) return null
+        return LyricCastCache.linePairAt(song.id, songProgressMillis.toLong())
+    }
+
+    /**
+     * 后台读取歌词原文。同一首歌只会读一次，无论最终有没有歌词。
+     */
+    private fun loadHudCastLyrics(song: Song) {
+        if (!hudCastEnabled()) return
+        if (!LyricCastCache.needsLoad(song.id)) return
+        LyricCastCache.beginLoad(song.id)
+
+        serviceScope.launch {
+            // 读取失败或被取消时，一定要让缓存回到「可以重试」的状态：
+            // 车机上服务被系统重建、U 盘刚挂载都可能让这一次读不到，
+            // 若把 loading 卡住，这首歌整个进程生命周期都不会再有歌词帧。
+            val raw = try {
+                withContext(IO) { HudLyricLoader.loadRaw(this@MusicService, song) }
+            } catch (e: CancellationException) {
+                LyricCastCache.abandonLoad(song.id)
+                throw e
+            } catch (t: Throwable) {
+                null
+            }
+
+            LyricCastCache.finishLoad(song.id, raw ?: "")
+
+            // 词到了就把去重指纹清掉，下一拍立刻发出去。
+            // 不清的话「读到词」和「行变了」是两件事，前奏期间可能一直没帧可发。
+            if (currentSong.id == song.id) {
+                lastHudCastFingerprint = null
+            }
+        }
+    }
+
     private fun handleChangeInternal(what: String) {
         when (what) {
             PLAY_STATE_CHANGED -> {
@@ -1156,6 +1525,8 @@ class MusicService : MediaBrowserServiceCompat(),
             }
 
             META_CHANGED -> {
+                // 本地没有词就顺手联网找一份，找到后落盘，之后每首歌都直接读缓存
+                maybeFillOnlineLyrics(currentSong)
                 // We must call updateMediaSessionPlaybackState after the load of album art is completed
                 // if we are loading it or it won't be updated in the notification
                 updateMediaSessionMetaData {
@@ -1487,6 +1858,21 @@ class MusicService : MediaBrowserServiceCompat(),
         const val REPEAT_MODE_NONE = 0
         const val REPEAT_MODE_ALL = 1
         const val REPEAT_MODE_THIS = 2
+
+        /** 「HUD 歌词」逐句投递的轮询间隔 */
+        private const val HUD_CAST_TICK_MS = 250L
+
+        /** 暂停时的空转间隔：只做一次开关判断，不碰歌词 */
+        private const val HUD_CAST_IDLE_TICK_MS = 1_000L
+
+        /** 播放中每隔多久把进度落盘一次（熄火断电的兜底） */
+        private const val PROGRESS_SAVE_INTERVAL_MS = 5_000L
+
+        /** 少部分车机走快速关机时只发这个 action */
+        private const val ACTION_QUICKBOOT_POWEROFF = "android.intent.action.QUICKBOOT_POWEROFF"
+
+        /** 关机收尾后若进程还活着，隔多久把 HUD 通道重新拉起来 */
+        private const val SHUTDOWN_RECOVER_DELAY_MS = 5_000L
         private const val MEDIA_SESSION_ACTIONS = (PlaybackStateCompat.ACTION_PLAY
                 or PlaybackStateCompat.ACTION_PAUSE
                 or PlaybackStateCompat.ACTION_PLAY_PAUSE

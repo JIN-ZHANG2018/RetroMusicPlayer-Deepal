@@ -26,8 +26,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.nio.charset.StandardCharsets;import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -37,9 +36,9 @@ import java.util.regex.Pattern;
 /** 工具类 */
 class LrcUtils {
   private static final Pattern PATTERN_LINE =
-      Pattern.compile("((\\[\\d\\d:\\d\\d\\.\\d{2,3}\\])+)(.+)");
+      Pattern.compile("((\\[\\d{1,3}:\\d{1,2}(?:[.:]\\d{1,3})?\\])+)(.+)");
   private static final Pattern PATTERN_TIME =
-      Pattern.compile("\\[(\\d\\d):(\\d\\d)\\.(\\d{2,3})\\]");
+      Pattern.compile("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]");
 
   /** 从文件解析双语歌词 */
   static List<LrcEntry> parseLrc(File[] lrcFiles) {
@@ -72,23 +71,33 @@ class LrcUtils {
 
     List<LrcEntry> entryList = new ArrayList<>();
     try {
-      BufferedReader br =
-          new BufferedReader(
-              new InputStreamReader(new FileInputStream(lrcFile), StandardCharsets.UTF_8));
-      String line;
-      while ((line = br.readLine()) != null) {
+      // 统一走 LrcCodec：U 盘里的 .lrc 有大量 GBK，写死 UTF-8 会整段中文乱码
+      byte[] bytes = readAllBytes(lrcFile);
+      String content = LrcCodec.INSTANCE.decode(bytes);
+      for (String line : content.split("\\n")) {
         List<LrcEntry> list = parseLine(line);
         if (list != null && !list.isEmpty()) {
           entryList.addAll(list);
         }
       }
-      br.close();
     } catch (IOException e) {
       e.printStackTrace();
     }
 
     Collections.sort(entryList);
     return entryList;
+  }
+
+  private static byte[] readAllBytes(File file) throws IOException {
+    try (FileInputStream in = new FileInputStream(file);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+      byte[] buffer = new byte[8192];
+      int len;
+      while ((len = in.read(buffer)) != -1) {
+        bos.write(buffer, 0, len);
+      }
+      return bos.toByteArray();
+    }
   }
 
   /** 从文本解析双语歌词 */
@@ -187,10 +196,15 @@ class LrcUtils {
       long min = Long.parseLong(timeMatcher.group(1));
       long sec = Long.parseLong(timeMatcher.group(2));
       String milString = timeMatcher.group(3);
-      long mil = Long.parseLong(milString);
-      // 如果毫秒是两位数，需要乘以10
-      if (milString.length() == 2) {
-        mil = mil * 10;
+      long mil = 0;
+      if (milString != null) {
+        mil = Long.parseLong(milString);
+        // 毫秒位数不统一：[00:12.5] / [00:12.50] / [00:12.500] 都要归一到毫秒
+        if (milString.length() == 2) {
+          mil = mil * 10;
+        } else if (milString.length() == 1) {
+          mil = mil * 100;
+        }
       }
       long time = min * DateUtils.MINUTE_IN_MILLIS + sec * DateUtils.SECOND_IN_MILLIS + mil;
       entryList.add(new LrcEntry(time, text));

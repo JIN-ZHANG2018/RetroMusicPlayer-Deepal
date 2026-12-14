@@ -15,6 +15,7 @@
 package code.name.monkey.retromusic.extensions
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.drawable.Drawable
 import android.os.PowerManager
@@ -24,8 +25,15 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.content.getSystemService
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import androidx.navigation.fragment.NavHostFragment
+import code.name.monkey.retromusic.ACTION_LYRICS_BINDING_CHANGED
+import code.name.monkey.retromusic.R
+import code.name.monkey.retromusic.activities.base.AbsSlidingMusicPanelActivity
+import code.name.monkey.retromusic.misc.LibraryRescan
 import code.name.monkey.retromusic.util.PreferenceUtil
+import kotlinx.coroutines.launch
 import com.google.android.material.appbar.MaterialToolbar
 
 fun Fragment.getIntRes(@IntegerRes int: Int): Int {
@@ -97,4 +105,31 @@ fun Fragment.applyToolbar(toolbar: MaterialToolbar) {
 
 fun Fragment.dip(@DimenRes id: Int): Int {
     return resources.getDimensionPixelSize(id)
+}
+
+/**
+ * 手动关联/取消关联歌词后广播一次，让正在显示的封面歌词等视图立刻换词。
+ * HUD 通道的刷新由 MusicService 自己处理。
+ */
+fun Context.notifyLyricsBindingChanged() {
+    LocalBroadcastManager.getInstance(applicationContext)
+        .sendBroadcast(Intent(ACTION_LYRICS_BINDING_CHANGED))
+}
+
+/**
+ * 重新扫描本地歌曲，扫完刷新曲库。
+ *
+ * 曲库读的是系统 MediaStore，所以「新拷进来的歌看不见」多半不是 App 没刷新，
+ * 而是系统媒体库还不知道这些文件——先让系统扫一遍，再刷新界面才有意义。
+ * 具体扫哪些目录见 [code.name.monkey.retromusic.misc.LibraryRescan]。
+ */
+fun Fragment.rescanLocalSongs() {
+    val appContext = requireContext().applicationContext
+    Toast.makeText(appContext, R.string.rescan_running, Toast.LENGTH_SHORT).show()
+
+    viewLifecycleOwner.lifecycleScope.launch {
+        LibraryRescan.run(appContext)
+        (activity as? AbsSlidingMusicPanelActivity)?.refreshLibrary()
+        Toast.makeText(appContext, R.string.rescan_done, Toast.LENGTH_SHORT).show()
+    }
 }

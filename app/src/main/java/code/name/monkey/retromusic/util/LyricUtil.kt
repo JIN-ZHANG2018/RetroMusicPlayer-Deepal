@@ -14,6 +14,8 @@
 package code.name.monkey.retromusic.util
 
 import android.util.Log
+import code.name.monkey.retromusic.lyrics.EmbeddedTagLyrics
+import code.name.monkey.retromusic.lyrics.LrcCodec
 import code.name.monkey.retromusic.model.Song
 import code.name.monkey.retromusic.model.lyrics.AbsSynchronizedLyrics
 import org.jaudiotagger.audio.AudioFileIO
@@ -123,50 +125,83 @@ object LyricUtil {
         return file.parentFile?.resolve(lrcName)?.path ?: lrcName
     }
 
+    /**
+     * 在音频文件同目录里找同名歌词。
+     *
+     * 车机上很多文件来自 U 盘（vfat），名字大小写不统一，`.LRC` / `.Lrc` 都很常见，
+     * 只拼 `.lrc` 会漏掉一半。这里逐个变体试，命中非空文件就返回。
+     */
+    fun findLrcBeside(audioPath: String): File? {
+        if (audioPath.isBlank()) return null
+        val audio = File(audioPath)
+        val dir = audio.parentFile ?: return null
+        val base = audio.nameWithoutExtension
+        if (base.isBlank()) return null
+
+        for (ext in LRC_EXTENSIONS) {
+            val candidate = File(dir, "$base.$ext")
+            // isFile 对无读权限的文件也会返回 false（Android 11+ 的 scoped storage），
+            // 这正是车机上「有歌词却加载不到」的典型表现。
+            if (candidate.isFile && candidate.length() > 0L) return candidate
+        }
+        return null
+    }
+
+    /** 旧版统一歌词目录：RetroMusic/lyrics/<歌名 - 歌手>.lrc */
+    fun getLegacyLyricFile(title: String, artist: String): File? {
+        val file = File(getLrcPath(title, artist))
+        return if (file.isFile && file.length() > 0L) file else null
+    }
+
+    private val LRC_EXTENSIONS = listOf("lrc", "LRC", "Lrc")
+
     @Throws(Exception::class)
     fun getStringFromFile(title: String, artist: String): String {
         val file = File(getLrcPath(title, artist))
         val fin = FileInputStream(file)
-        val ret = convertStreamToString(fin)
+        val ret = LrcCodec.decode(fin.readBytes())
         fin.close()
         return ret
     }
 
-    @Throws(Exception::class)
-    private fun convertStreamToString(inputStream: InputStream): String {
-        return inputStream.bufferedReader().readLines().joinToString(separator = "\n")
-    }
-
     fun getStringFromLrc(file: File?): String {
-        try {
-            val reader = BufferedReader(FileReader(file))
-            return reader.readLines().joinToString(separator = "\n")
+        if (file == null) return ""
+        return try {
+            LrcCodec.decode(file.readBytes())
         } catch (e: Exception) {
             Log.i("Error", "Error Occurred")
+            ""
         }
-        return ""
     }
 
     fun getSyncedLyricsFile(song: Song): File? {
-        return when {
-            isLrcOriginalFileExist(song.data) -> {
-                getLocalLyricOriginalFile(song.data)
-            }
-            isLrcFileExist(song.title, song.artistName) -> {
-                getLocalLyricFile(song.title, song.artistName)
-            }
-            else -> {
-                null
-            }
+        return findLrcBeside(song.data) ?: getLegacyLyricFile(song.title, song.artistName)
+    }
+
+    /**
+     * 读取音频内嵌歌词正文（不管有没有时间轴）。
+     *
+     * 先走 jaudiotagger，读不到再用 [EmbeddedTagLyrics] 自己解 ID3。
+     * 车机上相当一部分中文 mp3 的 USLT 帧写得不太规范：描述符只有一个 0x00、
+     * BOM 位置古怪、帧长度按字符数写。jaudiotagger 遇到这些会抛异常，
+     * 于是「文件里明明有词」也被当成没歌词。
+     */
+    fun getEmbeddedLyrics(data: String): String? {
+        if (data.isBlank()) return null
+        val file = File(data)
+
+        val fromTag = try {
+            AudioFileIO.read(file).tagOrCreateDefault.getFirst(FieldKey.LYRICS)
+        } catch (e: Exception) {
+            null
         }
+        if (!fromTag.isNullOrBlank()) return fromTag
+
+        return EmbeddedTagLyrics.read(file)
     }
 
     fun getEmbeddedSyncedLyrics(data: String): String? {
-        val embeddedLyrics = try {
-            AudioFileIO.read(File(data)).tagOrCreateDefault.getFirst(FieldKey.LYRICS)
-        } catch (e: Exception) {
-            return null
-        }
+        val embeddedLyrics = getEmbeddedLyrics(data) ?: return null
         return if (AbsSynchronizedLyrics.isSynchronized(embeddedLyrics)) {
             embeddedLyrics
         } else {

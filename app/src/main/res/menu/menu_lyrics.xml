@@ -2,8 +2,25 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item
+        android:id="@+id/action_bind_lyrics"
+        android:icon="@drawable/ic_lyrics_outline"
+        android:orderInCategory="0"
+        android:title="@string/bind_lyrics_file"
+        app:showAsAction="always" />
+    <item
         android:id="@+id/action_search"
         android:icon="@drawable/ic_search"
+        android:orderInCategory="1"
         android:title="@string/action_search"
         app:showAsAction="always" />
+    <item
+        android:id="@+id/action_online_lyrics"
+        android:orderInCategory="2"
+        android:title="@string/online_lyrics_search" />
+    <!-- Android 11+ 直接读同目录 .lrc 需要「所有文件访问权限」，没授时提供入口 -->
+    <item
+        android:id="@+id/action_lyrics_file_access"
+        android:orderInCategory="3"
+        android:title="@string/lyrics_file_access"
+        app:showAsAction="never" />
 </menu>

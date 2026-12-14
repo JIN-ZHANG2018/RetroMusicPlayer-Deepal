@@ -25,6 +25,7 @@ import androidx.core.os.LocaleListCompat
 import code.name.monkey.appthemehelper.common.ATHToolbarActivity
 import code.name.monkey.appthemehelper.util.VersionUtils
 import code.name.monkey.retromusic.R
+import code.name.monkey.retromusic.carmode.CarModeHelper
 import code.name.monkey.retromusic.extensions.exitFullscreen
 import code.name.monkey.retromusic.extensions.hideStatusBar
 import code.name.monkey.retromusic.extensions.installSplitCompat
@@ -111,7 +112,11 @@ abstract class AbsThemeActivity : ATHToolbarActivity(), Runnable {
     }
 
     override fun attachBaseContext(newBase: Context?) {
-        super.attachBaseContext(newBase)
+        // 车机模式：按倍率覆盖 densityDpi 整体放大界面。
+        // 放在 attachBaseContext 里是因为只有这里改 density 才会对 Activity 的
+        // Resources 生效；在 onCreate 里改已经来不及了。
+        val base = if (newBase != null) CarModeHelper.wrap(newBase) else null
+        super.attachBaseContext(base)
         installSplitCompat()
     }
 }

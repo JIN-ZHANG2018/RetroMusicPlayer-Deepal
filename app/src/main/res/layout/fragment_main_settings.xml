@@ -52,6 +52,42 @@
 
 
         <code.name.monkey.retromusic.views.SettingListItemView
+            android:id="@+id/hudLyricsSettings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:settingListItemIcon="@drawable/ic_lyrics"
+            app:settingListItemIconColor="@color/md_teal_A400"
+            app:settingListItemText="@string/hud_settings_summary"
+            app:settingListItemTitle="@string/hud_settings_title" />
+
+        <code.name.monkey.retromusic.views.SettingListItemView
+            android:id="@+id/hudCastSettings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:settingListItemIcon="@drawable/ic_hud_cast"
+            app:settingListItemIconColor="@color/md_teal_A400"
+            app:settingListItemText="@string/hud_cast_summary"
+            app:settingListItemTitle="@string/hud_cast_title" />
+
+        <code.name.monkey.retromusic.views.SettingListItemView
+            android:id="@+id/playerOverlaySettings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:settingListItemIcon="@drawable/ic_album"
+            app:settingListItemIconColor="@color/md_indigo_A400"
+            app:settingListItemText="@string/player_overlay_summary"
+            app:settingListItemTitle="@string/player_overlay_title" />
+
+        <code.name.monkey.retromusic.views.SettingListItemView
+            android:id="@+id/carModeSettings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:settingListItemIcon="@drawable/ic_car"
+            app:settingListItemIconColor="@color/md_teal_A400"
+            app:settingListItemText="@string/car_mode_summary"
+            app:settingListItemTitle="@string/car_mode_title" />
+
+        <code.name.monkey.retromusic.views.SettingListItemView
             android:id="@+id/imageSettings"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

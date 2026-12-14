@@ -58,6 +58,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings), ColorCallback {
             R.id.mainSettingsFragment -> R.string.action_settings
             R.id.audioSettings -> R.string.pref_header_audio
             R.id.imageSettingFragment -> R.string.pref_header_images
+            R.id.hudSettingsFragment -> R.string.hud_settings_title
+            R.id.playerOverlaySettingsFragment -> R.string.player_overlay_title
+            R.id.hudCastSettingsFragment -> R.string.hud_cast_title
+            R.id.carModeSettingsFragment -> R.string.car_mode_title
             R.id.nowPlayingSettingsFragment -> R.string.now_playing
             R.id.otherSettingsFragment -> R.string.others
             R.id.personalizeSettingsFragment -> R.string.personalize

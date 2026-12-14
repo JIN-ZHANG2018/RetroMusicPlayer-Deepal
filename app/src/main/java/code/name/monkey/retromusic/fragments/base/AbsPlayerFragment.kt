@@ -21,6 +21,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.AnimatedVectorDrawable
 import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.GestureDetector
@@ -28,6 +29,8 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.widget.RelativeLayout
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.LayoutRes
 import androidx.appcompat.widget.Toolbar
 import androidx.core.os.bundleOf
@@ -57,6 +60,7 @@ import code.name.monkey.retromusic.extensions.currentFragment
 import code.name.monkey.retromusic.extensions.getTintedDrawable
 import code.name.monkey.retromusic.extensions.hide
 import code.name.monkey.retromusic.extensions.keepScreenOn
+import code.name.monkey.retromusic.extensions.notifyLyricsBindingChanged
 import code.name.monkey.retromusic.extensions.showToast
 import code.name.monkey.retromusic.extensions.whichFragment
 import code.name.monkey.retromusic.fragments.LibraryViewModel
@@ -64,7 +68,10 @@ import code.name.monkey.retromusic.fragments.NowPlayingScreen
 import code.name.monkey.retromusic.fragments.ReloadType
 import code.name.monkey.retromusic.fragments.player.PlayerAlbumCoverFragment
 import code.name.monkey.retromusic.helper.MusicPlayerRemote
+import code.name.monkey.retromusic.hud.HudLyricLoader
 import code.name.monkey.retromusic.interfaces.IPaletteColorHolder
+import code.name.monkey.retromusic.lyrics.LyricsBindingStore
+import code.name.monkey.retromusic.lyrics.LyricsResolver
 import code.name.monkey.retromusic.model.Song
 import code.name.monkey.retromusic.repository.RealRepository
 import code.name.monkey.retromusic.service.MusicService
@@ -90,6 +97,36 @@ abstract class AbsPlayerFragment(@LayoutRes layout: Int) : AbsMusicServiceFragme
 
     private var playerAlbumCoverFragment: PlayerAlbumCoverFragment? = null
 
+    private lateinit var pickLyricsLauncher: ActivityResultLauncher<Array<String>>
+
+    private fun pickLyricsFileForCurrent() {
+        if (MusicPlayerRemote.currentSong.id == -1L) {
+            showToast(R.string.no_song_playing)
+            return
+        }
+        runCatching { pickLyricsLauncher.launch(arrayOf("*/*")) }
+            .onFailure { showToast(R.string.bind_lyrics_no_picker) }
+    }
+
+    private fun bindLyricsToCurrent(uri: Uri) {
+        val song = MusicPlayerRemote.currentSong
+        if (song.id == -1L) return
+
+        val text = LyricsResolver.readUri(requireContext(), uri)
+        if (text.isNullOrBlank()) {
+            showToast(R.string.bind_lyrics_unreadable)
+            return
+        }
+        val persisted = LyricsBindingStore.bind(requireContext(), song.id, uri, null)
+        MusicPlayerRemote.musicService?.onLyricsBindingChanged()
+        requireContext().notifyLyricsBindingChanged()
+        when {
+            !persisted -> showToast(R.string.bind_lyrics_ok_not_persisted)
+            HudLyricLoader.parse(text).isEmpty() -> showToast(R.string.bind_lyrics_no_timeline)
+            else -> showToast(R.string.bind_lyrics_ok)
+        }
+    }
+
     override fun onMenuItemClick(
         item: MenuItem,
     ): Boolean {
@@ -113,6 +150,11 @@ abstract class AbsPlayerFragment(@LayoutRes layout: Int) : AbsMusicServiceFragme
 
             R.id.action_go_to_lyrics -> {
                 goToLyrics(requireActivity())
+                return true
+            }
+
+            R.id.action_bind_lyrics -> {
+                pickLyricsFileForCurrent()
                 return true
             }
 
@@ -323,6 +365,11 @@ abstract class AbsPlayerFragment(@LayoutRes layout: Int) : AbsMusicServiceFragme
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 播放页也能直接挑歌词文件：调音台/大屏场景下用户常常就在这一页
+        pickLyricsLauncher =
+            registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) bindLyricsToCurrent(uri)
+            }
         if (PreferenceUtil.circlePlayButton) {
             requireContext().theme.applyStyle(R.style.CircleFABOverlay, true)
         } else {

@@ -57,6 +57,13 @@ class App : Application() {
         // Set Default values for now playing preferences
         // This will reduce startup time for now playing settings fragment as Preference listener of AbsSlidingMusicPanelActivity won't be called
         PreferenceManager.setDefaultValues(this, R.xml.pref_now_playing_screen, false)
+
+        // 用户已开启「车机 HUD 歌词适配」时，进程启动后自动恢复悬浮层，
+        // 否则车机重启或进程被回收后 HUD 不会自行出现。
+        code.name.monkey.retromusic.hud.HudOverlayService.restoreIfEnabled(this)
+
+        // 播放悬浮窗同理：这是用户每天开车第一眼要看到的东西，不能靠手动进设置页拉起来
+        code.name.monkey.retromusic.overlay.PlayerOverlayService.restoreIfEnabled(this)
     }
 
     override fun onTerminate() {

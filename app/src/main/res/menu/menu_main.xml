@@ -86,6 +86,11 @@
         <menu></menu>
     </item>
     <item
+        android:id="@+id/action_rescan_songs"
+        android:icon="@drawable/ic_refresh"
+        android:title="@string/action_rescan_songs"
+        app:showAsAction="never" />
+    <item
         android:orderInCategory="10"
         android:id="@+id/action_settings"
         android:icon="@drawable/ic_settings"

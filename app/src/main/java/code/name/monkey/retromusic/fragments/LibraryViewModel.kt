@@ -149,6 +149,14 @@ class LibraryViewModel(
             }
         }
 
+    /**
+     * 全量重读曲库。
+     *
+     * 重新扫描本地歌曲之后调用：扫描只让 MediaStore 知道有新文件，
+     * 界面上的列表还得自己再读一遍才会变。
+     */
+    fun reloadAll() = loadLibraryContent()
+
     fun forceReload(reloadType: ReloadType) = viewModelScope.launch(IO) {
         when (reloadType) {
             Songs -> fetchSongs()

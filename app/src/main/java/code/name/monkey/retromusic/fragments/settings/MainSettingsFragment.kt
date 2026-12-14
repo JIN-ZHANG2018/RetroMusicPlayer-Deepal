@@ -39,6 +39,10 @@ class MainSettingsFragment : Fragment(), View.OnClickListener {
                 R.id.audioSettings -> R.id.action_mainSettingsFragment_to_audioSettings
                 R.id.personalizeSettings -> R.id.action_mainSettingsFragment_to_personalizeSettingsFragment
                 R.id.imageSettings -> R.id.action_mainSettingsFragment_to_imageSettingFragment
+                R.id.hudLyricsSettings -> R.id.action_mainSettingsFragment_to_hudSettingsFragment
+                R.id.playerOverlaySettings -> R.id.action_mainSettingsFragment_to_playerOverlaySettingsFragment
+                R.id.hudCastSettings -> R.id.action_mainSettingsFragment_to_hudCastSettingsFragment
+                R.id.carModeSettings -> R.id.action_mainSettingsFragment_to_carModeSettingsFragment
                 R.id.otherSettings -> R.id.action_mainSettingsFragment_to_otherSettingsFragment
                 R.id.aboutSettings -> R.id.action_mainSettingsFragment_to_aboutActivity
                 R.id.nowPlayingSettings -> R.id.action_mainSettingsFragment_to_nowPlayingSettingsFragment
@@ -64,6 +68,10 @@ class MainSettingsFragment : Fragment(), View.OnClickListener {
         binding.audioSettings.setOnClickListener(this)
         binding.nowPlayingSettings.setOnClickListener(this)
         binding.personalizeSettings.setOnClickListener(this)
+        binding.hudLyricsSettings.setOnClickListener(this)
+        binding.hudCastSettings.setOnClickListener(this)
+        binding.playerOverlaySettings.setOnClickListener(this)
+        binding.carModeSettings.setOnClickListener(this)
         binding.imageSettings.setOnClickListener(this)
         binding.otherSettings.setOnClickListener(this)
         binding.aboutSettings.setOnClickListener(this)

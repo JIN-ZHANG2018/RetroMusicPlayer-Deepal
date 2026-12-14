@@ -14,15 +14,42 @@ import androidx.media.AudioManagerCompat
 import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.extensions.showToast
 import code.name.monkey.retromusic.service.playback.Playback
+import code.name.monkey.retromusic.util.PreferenceUtil
 import code.name.monkey.retromusic.util.PreferenceUtil.isAudioFocusEnabled
 
 abstract class AudioManagerPlayback(val context: Context) : Playback {
 
     private val audioManager: AudioManager? = context.getSystemService()
     private var isPausedByTransientLossOfFocus = false
+
+    /**
+     * 当前是否处于「被压低」状态。
+     *
+     * 车机上导航播报走的是 `AUDIOFOCUS_LOSS_TRANSIENT`（要求我们让位），
+     * 原逻辑是直接暂停——播报三秒、停三秒，再恢复，非常碎。
+     * 打开「导航播报时压低音量」后改成降音量继续放，播报结束再抬起来。
+     */
+    private var isDucked = false
+
+    private fun duckLevel(): Float =
+        PlaybackDuck.targetVolume(PreferenceUtil.duckOnNavigation, PreferenceUtil.duckLevel)
+
+    /**
+     * 压低音量。
+     *
+     * 只在真的在播时标记状态：暂停状态下收到 CAN_DUCK 不该把标志置上，
+     * 否则下一次播放会莫名其妙一开头就是小声。
+     */
+    private fun duck() {
+        if (!isPlaying) return
+        isDucked = true
+        setVolume(duckLevel())
+    }
+
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN -> {
+                isDucked = false
                 if (!isPlaying && isPausedByTransientLossOfFocus) {
                     start()
                     callbacks?.onPlayStateChanged()
@@ -33,26 +60,34 @@ abstract class AudioManagerPlayback(val context: Context) : Playback {
 
             AudioManager.AUDIOFOCUS_LOSS -> {
                 // Lost focus for an unbounded amount of time: stop playback and release media playback
+                isDucked = false
                 if (!isAudioFocusEnabled) {
                     pause()
                     callbacks?.onPlayStateChanged()
                 }
+                // 别人长期占用时也要先把音量复位，否则等它结束时我们会一直是小声
+                setVolume(Volume.NORMAL)
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                // Lost focus for a short time, but we have to stop
-                // playback. We don't release the media playback because playback
-                // is likely to resume
-                val wasPlaying = isPlaying
-                pause()
-                callbacks?.onPlayStateChanged()
-                isPausedByTransientLossOfFocus = wasPlaying
+                if (PreferenceUtil.duckOnNavigation) {
+                    // 导航播报：只让音量，不打断播放，HUD 歌词也不会断流
+                    duck()
+                } else {
+                    // Lost focus for a short time, but we have to stop
+                    // playback. We don't release the media playback because playback
+                    // is likely to resume
+                    val wasPlaying = isPlaying
+                    pause()
+                    callbacks?.onPlayStateChanged()
+                    isPausedByTransientLossOfFocus = wasPlaying
+                }
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 // Lost focus for a short time, but it's ok to keep playing
                 // at an attenuated level
-                setVolume(Volume.DUCK)
+                duck()
             }
         }
     }
@@ -120,6 +155,11 @@ abstract class AudioManagerPlayback(val context: Context) : Playback {
             context.showToast(R.string.audio_focus_denied)
         }
         registerBecomingNoisyReceiver()
+        // 播放器实例是新建的，音量回到 1.0；若这会儿还在导航播报中（duck 状态未解除），
+        // 必须把压低重新贴回去，否则一次切歌就把压低弄丢了
+        if (isDucked) {
+            setVolume(duckLevel())
+        }
         return true
     }
 

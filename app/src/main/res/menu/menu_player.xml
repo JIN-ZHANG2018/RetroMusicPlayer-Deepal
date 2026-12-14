@@ -82,6 +82,11 @@
         android:orderInCategory="11"
         android:title="@string/action_go_to_lyrics" />
     <item
+        android:id="@+id/action_bind_lyrics"
+        android:icon="@drawable/ic_lyrics_outline"
+        android:orderInCategory="12"
+        android:title="@string/bind_lyrics_file" />
+    <item
         android:id="@+id/action_equalizer"
         android:orderInCategory="13"
         android:title="@string/equalizer"

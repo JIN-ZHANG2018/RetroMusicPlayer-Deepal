@@ -55,6 +55,14 @@ android {
         }
     }
 
+    testOptions {
+        unitTests {
+            // 让单测直接跑真实的 socket 客户端：HUD 推送这条链路最容易出错的地方
+            // 是线程与报文，只能在真实连接上验证；android.util.Log 之类的桩返回默认值即可。
+            isReturnDefaultValues = true
+        }
+    }
+
     flavorDimensions += "version"
     productFlavors {
         create("normal") {
@@ -102,6 +110,8 @@ android {
 dependencies {
     implementation(project(":appthemehelper"))
     implementation(libs.gridLayout)
+
+    testImplementation("junit:junit:4.13.2")
 
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.annotation)
