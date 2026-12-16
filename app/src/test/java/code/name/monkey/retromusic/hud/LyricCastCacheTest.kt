@@ -86,6 +86,16 @@ class LyricCastCacheTest {
     }
 
     @Test
+    fun `prelude before the first timestamp shows the opening lines`() {
+        LyricCastCache.beginLoad(30L)
+        LyricCastCache.finishLoad(30L, lrc)
+
+        // 第一句在 1s，开头 0.2s 时不能发空词，应直接给开头两句
+        assertEquals("第一句" to "第二句", LyricCastCache.linePairAt(30L, 200))
+        assertEquals("第一句", LyricCastCache.currentLineAt(30L, 200))
+    }
+
+    @Test
     fun `another song never inherits the previous lyrics`() {
         LyricCastCache.beginLoad(10L)
         LyricCastCache.finishLoad(10L, lrc)

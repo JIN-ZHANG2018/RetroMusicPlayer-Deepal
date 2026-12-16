@@ -75,6 +75,9 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         /** 进度与歌词的刷新间隔；200ms 对歌词换行足够，也不会明显耗电 */
         private const val TICK_MS = 200L
 
+        /** 前奏尚未到第一句歌词时，预览开头几句且不高亮任何行 */
+        private const val PRELUDE_INDEX = -2
+
         private const val CHANNEL_ID = "player_overlay"
         private const val NOTIFICATION_ID = 0x5057
 
@@ -118,6 +121,7 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
     private var lyrics: List<HudLyricLine> = emptyList()
     private var currentIndex = -1
     private var loadedSongId = Long.MIN_VALUE
+    private var lyricsAvailable = false
 
     private var musicService: MusicService? = null
     private var isBound = false
@@ -183,7 +187,7 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         config = PlayerOverlayConfigStore.load(this)
-        palette = OverlayPalette.of(config.darkTheme)
+        palette = resolvePalette()
 
         createNotificationChannel()
         PlayerOverlayConfigStore.registerListener(this, prefListener)
@@ -221,7 +225,7 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         }
 
         config = PlayerOverlayConfigStore.load(this)
-        palette = OverlayPalette.of(config.darkTheme)
+        palette = resolvePalette()
         if (config.enabled && canDrawOverlays(this)) {
             showOverlay()
             restartTicker()
@@ -253,6 +257,7 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         val view = PlayerOverlayRootView(this).apply {
             callbacks = this@PlayerOverlayService
             applyStyle(config, palette)
+            setLyricsAvailable(lyricsAvailable)
         }
         val params = buildParams()
 
@@ -260,6 +265,9 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
             wm.addView(view, params)
             rootView = view
             layoutParams = params
+            // 新视图需要重新填入标题/封面/歌词
+            loadedSongId = Long.MIN_VALUE
+            currentIndex = -1
         }.onFailure { t ->
             rootView = null
             layoutParams = null
@@ -322,6 +330,12 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
      */
     private fun resolveWidth(): Int {
         val screen = screenWidth()
+        if (config.alignWidgetWidth) {
+            // 原车桌面音乐控件宽度：dimen/mega_slice_music_width = dp_580
+            val widgetWidth = (PlayerOverlayConfig.ORIGINAL_WIDGET_WIDTH_DP *
+                resources.displayMetrics.density).roundToInt()
+            return widgetWidth.coerceIn(dp(PlayerOverlayConfig.MIN_WIDTH_DP), screen)
+        }
         val configured = if (config.widthPx > 0) {
             config.widthPx
         } else {
@@ -333,7 +347,7 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
     private fun applyConfig(newConfig: PlayerOverlayConfig) {
         val previous = config
         config = newConfig
-        palette = OverlayPalette.of(config.darkTheme)
+        palette = resolvePalette()
 
         if (!config.enabled || !canDrawOverlays(this)) {
             hideOverlay()
@@ -386,6 +400,9 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         if (service == null) {
             view.setTitle(getString(R.string.player_overlay_no_song))
             view.lyricsView.clear()
+            view.setLyricsAvailable(false)
+            lyrics = emptyList()
+            lyricsAvailable = false
             currentIndex = -1
             return
         }
@@ -394,8 +411,13 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         if (song == null || song.id == -1L) {
             view.setTitle(getString(R.string.player_overlay_no_song))
             view.lyricsView.clear()
+            view.setLyricsAvailable(false)
+            lyrics = emptyList()
+            lyricsAvailable = false
             currentIndex = -1
+            val hadSong = loadedSongId != Long.MIN_VALUE
             loadedSongId = Long.MIN_VALUE
+            if (hadSong) view.setCover(null)
             view.setProgress(0f)
             return
         }
@@ -414,10 +436,9 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         val duration = runCatching { service.songDurationMillis }.getOrDefault(0)
         view.setProgress(if (duration > 0) position.toFloat() / duration else 0f)
 
-        // 封面模式下不再算歌词窗口：省一次二分查找，也避免看不见的视图在后台重绘
-        if (!config.showLyrics) return
+        // 关闭歌词展示或当前歌曲没有可用歌词时，内容区由 RootView 显示「专辑封面 + 歌名」
+        if (!config.showLyrics || !lyricsAvailable) return
 
-        // 暂停时保留当前行：卡片上有歌名和播放键，不像 HUD 那样会让人误判
         if (lyrics.isEmpty()) {
             view.lyricsView.clear()
             currentIndex = -1
@@ -426,19 +447,51 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
 
         val index = HudLyricLoader.indexAt(lyrics, position.toLong())
         if (index < 0) {
+            // 前奏阶段还没到第一句歌词（例如第一句在 00:16）：
+            // 不要清空留白，先把开头几句歌词显示出来，但不提前高亮当前行。
+            // currentIndex = -2 标记「当前正在显示前奏预览」，避免每 200ms 重设一遍
+            if (currentIndex == PRELUDE_INDEX && view.lyricsView.hasContent()) return
+            val firstVisible = lyrics.indexOfFirst { isVisibleLyric(it.text) }
+            if (firstVisible < 0) {
+                view.lyricsView.clear()
+                currentIndex = -1
+                return
+            }
+            val count = config.lineCount.coerceIn(
+                PlayerOverlayConfig.MIN_LINES,
+                PlayerOverlayConfig.MAX_LINES,
+            )
+            val start = if (isVisibleLyric(lyrics[0].text)) 0 else firstVisible
+            val end = (start + count).coerceAtMost(lyrics.size)
+            val window = ArrayList<String>(end - start)
+            for (i in start until end) window.add(lyrics[i].text)
+            if (window.none { isVisibleLyric(it) }) {
+                view.lyricsView.clear()
+                currentIndex = -1
+                return
+            }
+            currentIndex = PRELUDE_INDEX
+            view.lyricsView.setLines(window, -1)
+            return
+        }
+
+        // 当前行是空行（LRC 里连续空行/间奏占位）时，向下跳到后面第一行非空歌词；
+        // 后面没有就往前找，保证显示的窗口里至少有一行可见歌词
+        val displayIndex = resolveVisibleLine(index)
+        if (displayIndex < 0) {
             view.lyricsView.clear()
             currentIndex = -1
             return
         }
-        if (index == currentIndex && view.lyricsView.hasContent()) return
+        if (displayIndex == currentIndex && view.lyricsView.hasContent()) return
 
-        currentIndex = index
+        currentIndex = displayIndex
         val count = config.lineCount.coerceIn(
             PlayerOverlayConfig.MIN_LINES,
             PlayerOverlayConfig.MAX_LINES,
         )
         // 当前行尽量居中：奇数行严格居中，偶数行落在上半
-        val start = (index - (count - 1) / 2)
+        val start = (displayIndex - (count - 1) / 2)
             .coerceIn(0, (lyrics.size - count).coerceAtLeast(0))
         val end = (start + count).coerceAtMost(lyrics.size)
         if (start >= end) {
@@ -448,7 +501,29 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
 
         val window = ArrayList<String>(end - start)
         for (i in start until end) window.add(lyrics[i].text)
-        view.lyricsView.setLines(window, (index - start).coerceIn(0, window.size - 1))
+        if (window.none { isVisibleLyric(it) }) {
+            view.lyricsView.clear()
+            currentIndex = -1
+            return
+        }
+        view.lyricsView.setLines(window, (displayIndex - start).coerceIn(0, window.size - 1))
+    }
+
+    /** 一行歌词是否至少包含一段非空白文字（双语歌词用 \n 合并） */
+    private fun isVisibleLyric(text: String): Boolean =
+        text.split('\n').any { it.isNotBlank() }
+
+    /** 当前行是空行时跳到最近的非空歌词行，优先向后找（空行之后的歌词） */
+    private fun resolveVisibleLine(index: Int): Int {
+        if (index !in lyrics.indices) return -1
+        if (isVisibleLyric(lyrics[index].text)) return index
+        for (i in index + 1 until lyrics.size) {
+            if (isVisibleLyric(lyrics[i].text)) return i
+        }
+        for (i in index - 1 downTo 0) {
+            if (isVisibleLyric(lyrics[i].text)) return i
+        }
+        return -1
     }
 
     private fun buildTitle(song: Song): String {
@@ -462,11 +537,20 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
 
     private fun reloadLyrics(song: Song) {
         loadJob?.cancel()
+        lyrics = emptyList()
+        lyricsAvailable = false
+        currentIndex = -1
+        rootView?.lyricsView?.clear()
+        rootView?.setLyricsAvailable(false)
+
         loadJob = scope.launch {
             val parsed = withContext(Dispatchers.IO) { HudLyricLoader.load(this@PlayerOverlayService, song) }
             if (loadedSongId != song.id) return@launch
             lyrics = parsed
             currentIndex = -1
+            val available = parsed.any { isVisibleLyric(it.text) }
+            lyricsAvailable = available
+            rootView?.setLyricsAvailable(available)
             syncContent()
         }
     }
@@ -478,11 +562,14 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         val view = rootView ?: return
         val service = musicService ?: return
         view.setPlayIcon(runCatching { service.isPlaying }.getOrDefault(false))
-        val mode = OverlayPlayMode.from(
-            shuffleOn = runCatching { service.shuffleMode != 0 }.getOrDefault(false),
-            repeatMode = runCatching { service.repeatMode }.getOrDefault(0),
+        view.setModeIcon(
+            OverlayPlayMode.from(
+                shuffleOn = runCatching { service.shuffleMode != 0 }.getOrDefault(false),
+                repeatMode = runCatching { service.repeatMode }
+                    .getOrDefault(MusicService.REPEAT_MODE_NONE),
+            ),
+            currentPalette = palette,
         )
-        view.setModeIcon(mode, palette)
     }
 
     // ------------------------------------------------------------ 交互
@@ -518,15 +605,28 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         handler.postDelayed({ refreshStaticState() }, 120L)
     }
 
+    /**
+     * 循环按钮：四态轮换「不循环 → 列表 → 单曲 → 随机 → 不循环」。
+     *
+     * 前三档与原生 `cycleRepeatMode()` 完全一致，随机是悬浮窗多出来的一档
+     * （原生把随机放在独立按钮上，车机悬浮窗只有一个按钮位，合并更省地方）。
+     * 状态全部经 [MusicService.applyPlayMode] 下发，保证队列会被正确重建/还原。
+     */
     override fun onModeClicked() {
         val service = musicService ?: return
         val current = OverlayPlayMode.from(
             shuffleOn = runCatching { service.shuffleMode != 0 }.getOrDefault(false),
-            repeatMode = runCatching { service.repeatMode }.getOrDefault(0),
+            repeatMode = runCatching { service.repeatMode }
+                .getOrDefault(MusicService.REPEAT_MODE_NONE),
         )
         val next = current.next()
         runCatching {
             when (next) {
+                OverlayPlayMode.NONE -> service.applyPlayMode(
+                    shuffle = false,
+                    repeat = MusicService.REPEAT_MODE_NONE,
+                )
+
                 OverlayPlayMode.LIST -> service.applyPlayMode(
                     shuffle = false,
                     repeat = MusicService.REPEAT_MODE_ALL,
@@ -635,6 +735,17 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+
+        // 跟随系统深浅色：与原车媒体插件一致，监听系统 uiMode（night 配置）的变化
+        if (config.followSystemTheme) {
+            val updated = resolvePalette(newConfig)
+            if (updated != palette) {
+                palette = updated
+                rootView?.applyStyle(config, palette)
+                refreshStaticState()
+            }
+        }
+
         // 车机横竖屏/分辨率切换后，原来的 x/y 可能已经在屏幕外
         handler.post {
             val view = rootView ?: return@post
@@ -662,7 +773,24 @@ class PlayerOverlayService : Service(), PlayerOverlayRootView.Callbacks {
         super.onDestroy()
     }
 
-    // ------------------------------------------------------------ 尺寸工具
+    // ------------------------------------------------------------ 尺寸与配色工具
+
+    /**
+     * 当前应使用的色板。
+     *
+     * 开启「跟随系统深浅色」时按系统 uiMode 的 night 标志选择，与原车媒体中心
+     * （values / values-night 两套资源 + UiModeManager）的切色方式一致；
+     * 关闭时退回用户手动选择的深/浅色。
+     */
+    private fun resolvePalette(configuration: Configuration = resources.configuration): OverlayPalette {
+        val dark = if (config.followSystemTheme) {
+            (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        } else {
+            config.darkTheme
+        }
+        return OverlayPalette.of(dark)
+    }
 
     private fun screenWidth(): Int = resources.displayMetrics.widthPixels
 

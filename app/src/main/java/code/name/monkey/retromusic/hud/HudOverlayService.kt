@@ -69,6 +69,9 @@ class HudOverlayService : Service() {
         /** 进度刷新间隔，HUD 上 200ms 足够顺滑且不费电 */
         private const val TICK_MS = 200L
 
+        /** 前奏尚未到第一句歌词时，预览开头几句且不高亮任何行 */
+        private const val PRELUDE_INDEX = -2
+
         private const val CHANNEL_ID = "hud_lyrics_overlay"
         private const val NOTIFICATION_ID = 0x4855
 
@@ -359,10 +362,27 @@ class HudOverlayService : Service() {
 
         val index = HudLyricLoader.indexAt(lyrics, position)
         if (index < 0) {
-            if (view.hasContent()) {
-                view.setLines(emptyList(), 0)
+            // 前奏尚未到第一句歌词（例如第一句在 00:16）：不要清空留白，
+            // 先展示开头几句（不高亮），避免 HUD 开头几秒什么都没有。
+            if (currentLineIndex == PRELUDE_INDEX && view.hasContent()) return
+            val firstVisible = lyrics.indexOfFirst { isVisibleLyric(it.text) }
+            if (firstVisible < 0) {
+                if (view.hasContent()) view.setLines(emptyList(), 0)
+                currentLineIndex = -1
+                return
             }
-            currentLineIndex = -1
+            val count = config.lineCount.coerceIn(1, 3)
+            val start = if (isVisibleLyric(lyrics[0].text)) 0 else firstVisible
+            val end = (start + count).coerceAtMost(lyrics.size)
+            val prelude = ArrayList<String>(end - start)
+            for (i in start until end) prelude.add(lyrics[i].text)
+            if (prelude.none { isVisibleLyric(it) }) {
+                if (view.hasContent()) view.setLines(emptyList(), 0)
+                currentLineIndex = -1
+                return
+            }
+            currentLineIndex = PRELUDE_INDEX
+            view.setLines(prelude, -1)
             return
         }
         if (index == currentLineIndex) return
@@ -388,6 +408,10 @@ class HudOverlayService : Service() {
         Log.d(TAG, "line: index=$index start=$start count=$count current=$current window=$window")
         view.setLines(window, current)
     }
+
+    /** 一行歌词是否至少包含一段非空白文字（双语歌词用 \n 合并） */
+    private fun isVisibleLyric(text: String): Boolean =
+        text.split('\n').any { it.isNotBlank() }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

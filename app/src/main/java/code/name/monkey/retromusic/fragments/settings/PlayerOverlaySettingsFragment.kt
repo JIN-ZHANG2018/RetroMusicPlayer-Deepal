@@ -16,13 +16,19 @@ package code.name.monkey.retromusic.fragments.settings
 
 import android.content.Intent
 import android.content.res.Resources
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.core.view.doOnLayout
 import androidx.fragment.app.Fragment
@@ -32,6 +38,7 @@ import code.name.monkey.retromusic.overlay.PlayerOverlayConfig
 import code.name.monkey.retromusic.overlay.PlayerOverlayConfigStore
 import code.name.monkey.retromusic.overlay.PlayerOverlayService
 import code.name.monkey.retromusic.views.BottomOverlayPadder
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -50,6 +57,19 @@ class PlayerOverlaySettingsFragment : Fragment() {
 
     /** 绑定 UI 期间置 true，防止控件回调反向写配置造成递归 */
     private var isBindingUi = false
+
+    /** 歌词颜色可选项：0 表示跟随主题（与原车深浅色一致） */
+    private val lyricColorChoices = listOf(
+        0,
+        0xFFFFFFFF.toInt(),
+        0xFF000000.toInt(),
+        0xFF16C1B5.toInt(),
+        0xFF036CFF.toInt(),
+        0xFFECFF4A.toInt(),
+        0xFFFF8A00.toInt(),
+        0xFFFF5C8A.toInt(),
+        0xFF9C6BFF.toInt(),
+    )
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -144,6 +164,20 @@ class PlayerOverlaySettingsFragment : Fragment() {
             }
         }
 
+        binding.alignWidthSwitch.setOnCheckedChangeListener { _, checked ->
+            if (isBindingUi) return@setOnCheckedChangeListener
+            config = config.copy(alignWidgetWidth = checked)
+            bindConfigToUi()
+            persist()
+        }
+
+        binding.followSystemSwitch.setOnCheckedChangeListener { _, checked ->
+            if (isBindingUi) return@setOnCheckedChangeListener
+            config = config.copy(followSystemTheme = checked)
+            bindConfigToUi()
+            persist()
+        }
+
         binding.darkSwitch.setOnCheckedChangeListener { _, checked ->
             if (isBindingUi) return@setOnCheckedChangeListener
             config = config.copy(darkTheme = checked)
@@ -204,7 +238,14 @@ class PlayerOverlaySettingsFragment : Fragment() {
             val screenWidth = Resources.getSystem().displayMetrics.widthPixels
 
             binding.enableSwitch.isChecked = config.enabled
+            binding.alignWidthSwitch.isChecked = config.alignWidgetWidth
+            binding.widthSlider.isEnabled = !config.alignWidgetWidth
+            binding.widthSlider.alpha = if (config.alignWidgetWidth) 0.4f else 1f
+            binding.followSystemSwitch.isChecked = config.followSystemTheme
             binding.darkSwitch.isChecked = config.darkTheme
+            // 跟随系统时手动深浅色不生效，置灰避免误解
+            binding.darkSwitch.isEnabled = !config.followSystemTheme
+            binding.darkSwitch.alpha = if (config.followSystemTheme) 0.45f else 1f
             binding.lockSwitch.isChecked = config.locked
 
             binding.widthSlider.setValueSafely(
@@ -216,10 +257,33 @@ class PlayerOverlaySettingsFragment : Fragment() {
             binding.lineSpacingSlider.setValueSafely(config.lineSpacing, 2f)
             binding.bgAlphaSlider.setValueSafely(config.bgAlpha.toFloat(), 255f)
 
-            binding.widthLabel.text = if (config.widthPx <= 0) {
-                getString(R.string.player_overlay_width_auto)
-            } else {
-                getString(R.string.player_overlay_width, config.widthPx)
+            binding.widthLabel.text = when {
+                config.alignWidgetWidth -> getString(
+                    R.string.player_overlay_width_widget,
+                    PlayerOverlayConfig.ORIGINAL_WIDGET_WIDTH_DP,
+                )
+
+                config.widthPx <= 0 -> getString(R.string.player_overlay_width_auto)
+                else -> getString(R.string.player_overlay_width, config.widthPx)
+            }
+
+            binding.lyricCurrentColorLabel.text = getString(
+                R.string.player_overlay_lyric_color_current_label,
+                colorLabel(config.lyricCurrentColor),
+            )
+            binding.lyricOtherColorLabel.text = getString(
+                R.string.player_overlay_lyric_color_other_label,
+                colorLabel(config.lyricOtherColor),
+            )
+            buildColorRow(binding.lyricCurrentColors, config.lyricCurrentColor) { color ->
+                config = config.copy(lyricCurrentColor = color)
+                bindConfigToUi()
+                persist()
+            }
+            buildColorRow(binding.lyricOtherColors, config.lyricOtherColor) { color ->
+                config = config.copy(lyricOtherColor = color)
+                bindConfigToUi()
+                persist()
             }
             binding.lineCountLabel.text =
                 getString(R.string.player_overlay_lines, config.lineCount)
@@ -231,6 +295,74 @@ class PlayerOverlaySettingsFragment : Fragment() {
                 getString(R.string.player_overlay_bg_alpha, config.bgAlpha)
         } finally {
             isBindingUi = false
+        }
+    }
+
+    private fun colorLabel(color: Int): String =
+        if (color == 0) {
+            getString(R.string.player_overlay_color_default)
+        } else {
+            String.format(Locale.US, "#%06X", color and 0xFFFFFF)
+        }
+
+    private fun buildColorRow(
+        container: LinearLayout,
+        selected: Int,
+        onPick: (Int) -> Unit,
+    ) {
+        container.removeAllViews()
+        val density = resources.displayMetrics.density
+        fun px(value: Float): Int = (value * density).roundToInt()
+        val accent = resolveThemeColor(android.R.attr.colorAccent, 0xFF16C1B5.toInt())
+        val normalStroke = 0x55888888
+
+        val defaultView = TextView(requireContext()).apply {
+            text = getString(R.string.player_overlay_color_default)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(resolveThemeColor(android.R.attr.textColorPrimary, Color.BLACK))
+            setPadding(px(10f), px(6f), px(10f), px(6f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = px(18f).toFloat()
+                setColor(Color.TRANSPARENT)
+                setStroke(
+                    px(if (selected == 0) 2f else 1f).coerceAtLeast(1),
+                    if (selected == 0) accent else normalStroke,
+                )
+            }
+            setOnClickListener { onPick(0) }
+        }
+        container.addView(defaultView)
+
+        lyricColorChoices.filter { it != 0 }.forEach { color ->
+            val size = px(34f)
+            val swatch = View(requireContext()).apply {
+                layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                    marginStart = px(8f)
+                }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(color)
+                    setStroke(
+                        px(if (color == selected) 3f else 1f).coerceAtLeast(1),
+                        if (color == selected) accent else normalStroke,
+                    )
+                }
+                setOnClickListener { onPick(color) }
+            }
+            container.addView(swatch)
+        }
+    }
+
+    private fun resolveThemeColor(attrRes: Int, fallback: Int): Int {
+        val value = TypedValue()
+        return if (requireContext().theme.resolveAttribute(attrRes, value, true)) {
+            when {
+                value.resourceId != 0 -> ContextCompat.getColor(requireContext(), value.resourceId)
+                else -> value.data
+            }
+        } else {
+            fallback
         }
     }
 

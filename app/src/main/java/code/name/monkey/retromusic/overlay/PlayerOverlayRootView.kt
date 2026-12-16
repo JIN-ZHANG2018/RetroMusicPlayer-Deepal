@@ -17,6 +17,7 @@ package code.name.monkey.retromusic.overlay
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Outline
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -33,6 +34,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import code.name.monkey.retromusic.R
+import code.name.monkey.retromusic.carmode.CarModeStore
 import code.name.monkey.retromusic.glide.RetroGlideExtension
 import code.name.monkey.retromusic.model.Song
 import com.bumptech.glide.Glide
@@ -95,6 +97,7 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
     private val titleView: TextView
     private val progressView: PlayerOverlayProgressView
     private val contentHost: FrameLayout
+    private val coverPanel: LinearLayout
     private val coverImage: ImageView
     private val coverFallback: TextView
     private val controls: LinearLayout
@@ -109,6 +112,9 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
 
     private var palette: OverlayPalette = OverlayPalette.DARK
     private var showLyrics: Boolean = true
+
+    /** 当前歌曲是否有可显示的非空歌词；false 时内容区退回「专辑封面 + 歌名」 */
+    private var lyricsAvailable: Boolean = false
     private var currentSongId: Long = Long.MIN_VALUE
 
     init {
@@ -122,16 +128,20 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(38f))
         }
 
+        // 上一曲 / 播放暂停 / 下一曲 / 歌词按钮直接复用原车桌面音乐控件的
+        // 矢量图标（BigsurSystemUI: icon_previous_enable / icon_play_enable /
+        // icon_pause / icon_next_enable / icon_lyric_enable）。
         lockButton = createButton(R.drawable.ic_lock_open)
-        previousButton = createButton(R.drawable.ic_skip_previous)
-        playButton = createButton(R.drawable.ic_play_arrow)
-        nextButton = createButton(R.drawable.ic_skip_next)
+        previousButton = createButton(R.drawable.ic_widget_previous)
+        playButton = createButton(R.drawable.ic_widget_play)
+        nextButton = createButton(R.drawable.ic_widget_next)
         modeButton = createButton(R.drawable.ic_repeat)
-        contentButton = createButton(R.drawable.ic_lyrics)
+        contentButton = createButton(R.drawable.ic_widget_lyric)
 
+        // 第一行全部等宽权重，保证 6 个控件中心等距分布（与原车 spread chain 一致）
         controls.addView(lockButton, buttonParams())
         controls.addView(previousButton, buttonParams())
-        controls.addView(playButton, buttonParams(grow = true))
+        controls.addView(playButton, buttonParams())
         controls.addView(nextButton, buttonParams())
         controls.addView(modeButton, buttonParams())
         controls.addView(contentButton, buttonParams())
@@ -156,29 +166,42 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
 
         coverImage = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setPadding(0, dp(6f), 0, 0)
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(150f),
             ).apply { topMargin = dp(4f) }
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, dp(8f).toFloat())
+                    // 24dp 外圆角减去 10dp 水平内边距，内嵌封面取 14dp 视觉上更贴合原车卡片
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(14f).toFloat())
                 }
             }
             visibility = GONE
         }
 
         coverFallback = TextView(context).apply {
-            maxLines = 3
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6f) }
+            visibility = GONE
+        }
+
+        // 内容区「专辑封面 + 歌名」面板：没有歌词或用户关闭歌词时显示
+        coverPanel = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                dp(150f),
-            ).apply { topMargin = dp(4f) }
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
+            addView(coverImage)
+            addView(coverFallback)
             visibility = GONE
         }
 
@@ -186,8 +209,7 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
         contentHost.addView(lyricsView)
-        contentHost.addView(coverImage)
-        contentHost.addView(coverFallback)
+        contentHost.addView(coverPanel)
 
         addView(controls)
         addView(titleView)
@@ -221,31 +243,32 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun buttonParams(grow: Boolean = false): LayoutParams = LayoutParams(
-        if (grow) 0 else dp(34f),
-        dp(34f),
-        if (grow) 1f else 0f,
-    )
+    private fun buttonParams(): LayoutParams = LayoutParams(0, dp(34f), 1f)
 
     /** 应用配色与尺寸（只在配置变化时调用，不要放进 200ms 的刷新循环） */
     fun applyStyle(config: PlayerOverlayConfig, newPalette: OverlayPalette) {
         palette = newPalette
         showLyrics = config.showLyrics
+        applyMetrics()
 
+        // 圆角 24dp 对齐原车桌面媒体插件（item_music_bg_normal 矢量圆角 24dp）
         background = GradientDrawable().apply {
-            cornerRadius = dp(12f).toFloat()
+            cornerRadius = dp(24f).toFloat()
             setColor(palette.backgroundWithAlpha(config.bgAlpha))
-            if (config.bgAlpha > 0) setStroke(dp(1f).toFloat(), palette.stroke)
+            if (config.bgAlpha > 0) setStroke(dp(1f), palette.stroke)
         }
 
         titleView.setTextColor(palette.title)
         coverFallback.setTextColor(palette.title)
+        // 用户自定义歌词颜色优先；0 表示使用与原车插件对齐的主题默认色
+        val lyricCurrentColor = config.lyricCurrentColor.takeIf { it != 0 } ?: palette.lyricCurrent
+        val lyricOtherColor = config.lyricOtherColor.takeIf { it != 0 } ?: palette.lyricOther
         lyricsView.applyStyle(
             lineCount = config.lineCount,
             textSizeSp = config.textSizeSp,
             lineSpacing = config.lineSpacing,
-            currentColor = palette.lyricCurrent,
-            otherColor = palette.lyricOther,
+            currentColor = lyricCurrentColor,
+            otherColor = lyricOtherColor,
         )
         progressView.applyColors(palette.divider, palette.lyricCurrent)
 
@@ -259,6 +282,90 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
         applyContentMode()
     }
 
+    /**
+     * 按「车机模式」缩放按钮、歌名等控件尺寸。
+     *
+     * 悬浮窗运行在 Service 里，不经过 [code.name.monkey.retromusic.carmode.CarModeHelper.wrap]
+     * 的 density 覆盖，所以这里自己读取车机模式开关与倍率，按比例调整按钮、控制条和歌名字号。
+     */
+    private fun applyMetrics() {
+        val carMode = CarModeStore.isEnabled(context)
+        val densityScale = if (carMode) {
+            // 车机模式默认倍率（1.3）对应原车插件的实际尺寸；用户调整倍率时按比例变化
+            (CarModeStore.uiScale(context) / CarModeStore.DEFAULT_SCALE).coerceIn(0.75f, 1.5f)
+        } else {
+            1f
+        }
+
+        if (carMode) {
+            // 原车桌面音乐控件：按钮 48dp（dp_48）、图标 47dp、标题 28sp 粗体
+            val s = densityScale
+            setPadding(dp(16f * s), dp(10f * s), dp(16f * s), dp(12f * s))
+
+            (controls.layoutParams as? LayoutParams)?.let {
+                it.height = dp(PlayerOverlayConfig.ORIGINAL_WIDGET_BUTTON_DP * s)
+                controls.layoutParams = it
+            }
+
+            val buttonSize = dp(PlayerOverlayConfig.ORIGINAL_WIDGET_BUTTON_DP * s)
+            val buttonPadding = dp(0.5f * s)
+            listOf(lockButton, previousButton, playButton, nextButton, modeButton, contentButton)
+                .forEach { button ->
+                    button.setPadding(buttonPadding, buttonPadding, buttonPadding, buttonPadding)
+                    val lp = button.layoutParams as? LayoutParams ?: LayoutParams(0, buttonSize, 1f)
+                    lp.width = 0
+                    lp.weight = 1f
+                    lp.height = buttonSize
+                    button.layoutParams = lp
+                }
+
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f * s)
+            titleView.setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            (titleView.layoutParams as? LayoutParams)?.let {
+                it.topMargin = dp(8f * s)
+                titleView.layoutParams = it
+            }
+
+            coverFallback.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f * s)
+            (coverImage.layoutParams as? LinearLayout.LayoutParams)?.let {
+                it.height = dp(180f * s)
+                coverImage.layoutParams = it
+            }
+        } else {
+            setPadding(dp(10f), dp(6f), dp(10f), dp(8f))
+
+            (controls.layoutParams as? LayoutParams)?.let {
+                it.height = dp(38f)
+                controls.layoutParams = it
+            }
+
+            val buttonSize = dp(34f)
+            val buttonPadding = dp(7f)
+            listOf(lockButton, previousButton, playButton, nextButton, modeButton, contentButton)
+                .forEach { button ->
+                    button.setPadding(buttonPadding, buttonPadding, buttonPadding, buttonPadding)
+                    val lp = button.layoutParams as? LayoutParams ?: LayoutParams(0, buttonSize, 1f)
+                    lp.width = 0
+                    lp.weight = 1f
+                    lp.height = buttonSize
+                    button.layoutParams = lp
+                }
+
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            titleView.setTypeface(Typeface.DEFAULT, Typeface.NORMAL)
+            (titleView.layoutParams as? LayoutParams)?.let {
+                it.topMargin = dp(2f)
+                titleView.layoutParams = it
+            }
+
+            coverFallback.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            (coverImage.layoutParams as? LinearLayout.LayoutParams)?.let {
+                it.height = dp(150f)
+                coverImage.layoutParams = it
+            }
+        }
+    }
+
     fun setProgress(fraction: Float) {
         progressView.setFraction(fraction)
     }
@@ -269,7 +376,7 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
 
     fun setPlayIcon(playing: Boolean) {
         playButton.setImageResource(
-            if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow
+            if (playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
         )
     }
 
@@ -277,36 +384,46 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
      * 循环三态：列表 → 单曲 → 随机。
      * 列表态用中性色，另两种用激活色，方便一眼看出「不是默认的列表循环」。
      */
+    /**
+     * 循环图标四态：不循环 = `ic_repeat` 常规色，列表 = `ic_repeat` 高亮，
+     * 单曲 = `ic_repeat_one` 高亮，随机 = `ic_shuffle` 高亮。
+     *
+     * 前三档的图标与配色与原生播放页保持一致，随机是悬浮窗多出来的第四档。
+     */
     fun setModeIcon(mode: OverlayPlayMode, currentPalette: OverlayPalette = palette) {
         modeButton.setImageResource(
             when (mode) {
-                OverlayPlayMode.LIST -> R.drawable.ic_repeat
+                OverlayPlayMode.NONE, OverlayPlayMode.LIST -> R.drawable.ic_repeat
                 OverlayPlayMode.ONE -> R.drawable.ic_repeat_one
                 OverlayPlayMode.SHUFFLE -> R.drawable.ic_shuffle
             }
         )
         modeButton.imageTintList = ColorStateList.valueOf(
-            if (mode == OverlayPlayMode.LIST) currentPalette.icon else currentPalette.iconActive
+            if (mode == OverlayPlayMode.NONE) currentPalette.icon else currentPalette.iconActive
         )
     }
 
     // ------------------------------------------------------------ 内容区
 
+    /**
+     * 歌词是否可用（当前歌曲存在至少一行非空歌词）。
+     *
+     * 不可用时内容区不隐藏，改为展示「专辑封面 + 歌名」。
+     */
+    fun setLyricsAvailable(available: Boolean) {
+        if (lyricsAvailable == available) return
+        lyricsAvailable = available
+        applyContentMode()
+    }
+
     private fun applyContentMode() {
-        lyricsView.visibility = if (showLyrics) VISIBLE else GONE
-        if (showLyrics) {
-            coverImage.visibility = GONE
-            coverFallback.visibility = GONE
-        } else {
-            // 封面加载成功/失败由 setCover 的 listener 决定谁可见
-            if (currentSongId == Long.MIN_VALUE) {
-                coverImage.visibility = GONE
-                coverFallback.visibility = VISIBLE
-            }
-        }
-        // 切换按钮图标反映「当前显示的是什么」，点一下切到另一种
+        val showLyricView = showLyrics && lyricsAvailable
+        lyricsView.visibility = if (showLyricView) VISIBLE else GONE
+        coverPanel.visibility = if (showLyricView) GONE else VISIBLE
+
+        // 切换按钮图标反映用户选择：歌词模式 vs 封面模式
         contentButton.setImageResource(
-            if (showLyrics) R.drawable.ic_lyrics else R.drawable.ic_album
+            if (showLyrics) R.drawable.ic_widget_lyric else R.drawable.ic_album
         )
         contentButton.imageTintList = ColorStateList.valueOf(
             if (showLyrics) palette.iconActive else palette.icon
@@ -316,24 +433,29 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
     /**
      * 加载封面。
      *
-     * 没有封面（或读取失败）时退回「歌名 - 歌手」，而不是显示一张默认占位图——
-     * 占位图在桌面上和桌面壁纸糊在一起，比空白更难看。
+     * 封面模式下专辑图与歌名会同时显示；没有封面（或读取失败）时只保留歌名，
+     * 不显示默认占位图——占位图在桌面上和桌面壁纸糊在一起，比空白更难看。
      */
     fun setCover(song: Song?) {
         currentSongId = song?.id ?: Long.MIN_VALUE
-        coverFallback.text = if (song == null) "" else buildString {
+        val label = if (song == null) "" else buildString {
             append(song.title)
             val artist = song.artistName.trim()
-            if (artist.isNotEmpty()) append("\n").append(artist)
+            if (artist.isNotEmpty() && !artist.equals("<unknown>", ignoreCase = true)) {
+                append("\n").append(artist)
+            }
         }
+        coverFallback.text = label
+        coverFallback.visibility = if (label.isEmpty()) GONE else VISIBLE
 
         if (song == null || song.id == -1L) {
             Glide.with(context.applicationContext).clear(coverImage)
             coverImage.visibility = GONE
-            coverFallback.visibility = VISIBLE
             return
         }
 
+        // 新歌曲加载期间先隐藏旧图，避免新歌名配旧封面
+        coverImage.visibility = INVISIBLE
         Glide.with(context.applicationContext)
             .load(RetroGlideExtension.getSongModel(song))
             .centerCrop()
@@ -344,9 +466,7 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
                     target: Target<Drawable>,
                     isFirstResource: Boolean,
                 ): Boolean {
-                    if (showLyrics) return false
                     coverImage.visibility = GONE
-                    coverFallback.visibility = VISIBLE
                     return false
                 }
 
@@ -357,10 +477,7 @@ class PlayerOverlayRootView(context: Context) : LinearLayout(context) {
                     dataSource: DataSource,
                     isFirstResource: Boolean,
                 ): Boolean {
-                    if (!showLyrics) {
-                        coverFallback.visibility = GONE
-                        coverImage.visibility = VISIBLE
-                    }
+                    coverImage.visibility = VISIBLE
                     return false
                 }
             })

@@ -124,8 +124,19 @@ object LyricCastCache {
         if (songId != id || !loaded) return null
         if (parsedLines.isEmpty()) return null
         val index = HudLyricLoader.indexAt(parsedLines, positionMs)
-        if (index < 0) return null
-        return parsedLines[index].text.takeIf { it.isNotBlank() }
+        // 前奏尚未到第一句时也返回开头第一句可视歌词，避免 HUD 开头无内容
+        val effective = if (index >= 0 && isVisibleLyric(parsedLines[index].text)) {
+            index
+        } else {
+            val from = if (index < 0) 0 else index + 1
+            (from until parsedLines.size)
+                .firstOrNull { isVisibleLyric(parsedLines[it].text) }
+                ?: (0 until parsedLines.size)
+                    .firstOrNull { isVisibleLyric(parsedLines[it].text) }
+                ?: -1
+        }
+        if (effective < 0) return null
+        return parsedLines[effective].text
     }
 
     /**
@@ -134,19 +145,37 @@ object LyricCastCache {
      * 深蓝车机的 HUD 协议一次要这两句：它自己不做滚动动画，
      * 拿到两句按自己的时钟切换。所以这里必须一起给。
      *
-     * 返回 null 表示这首歌没有同步歌词（或还没读出来）；
-     * 否则 first 可能是空串（前奏还没到第一句），second 在最后一句之后也是空串。
+     * 返回 null 表示这首歌没有同步歌词（或还没读出来）。
+     * 前奏尚未到第一句时返回开头两句（而不是把当前句给空串），
+     * 避免车机 HUD 在开头几秒无歌词；最后一句之后第二句为空串。
      */
     @Synchronized
     fun linePairAt(id: Long, positionMs: Long): Pair<String, String>? {
         if (songId != id || !loaded) return null
         if (parsedLines.isEmpty()) return null
-        val index = HudLyricLoader.indexAt(parsedLines, positionMs)
-        val current = if (index < 0) "" else parsedLines[index].text
-        val nextIndex = index + 1
-        val next = if (nextIndex in parsedLines.indices) parsedLines[nextIndex].text else ""
-        return current to next
+
+        val firstVisible = parsedLines.indexOfFirst { isVisibleLyric(it.text) }
+        if (firstVisible < 0) return "" to ""
+
+        val rawIndex = HudLyricLoader.indexAt(parsedLines, positionMs)
+        val currentIndex = when {
+            rawIndex < 0 -> firstVisible
+            isVisibleLyric(parsedLines[rawIndex].text) -> rawIndex
+            else -> (rawIndex + 1 until parsedLines.size)
+                .firstOrNull { isVisibleLyric(parsedLines[it].text) }
+                ?: (rawIndex - 1 downTo 0)
+                    .firstOrNull { isVisibleLyric(parsedLines[it].text) }
+                ?: firstVisible
+        }
+        val nextIndex = (currentIndex + 1 until parsedLines.size)
+            .firstOrNull { isVisibleLyric(parsedLines[it].text) }
+        return parsedLines[currentIndex].text to
+            (nextIndex?.let { parsedLines[it].text } ?: "")
     }
+
+    /** 一行歌词是否至少包含一段非空白文字（双语歌词用 \n 合并） */
+    private fun isVisibleLyric(text: String): Boolean =
+        text.split('\n').any { it.isNotBlank() }
 
     /** 设置页展示用：已解析出多少行同步歌词（未加载返回 0） */
     @Synchronized

@@ -19,10 +19,15 @@ import android.graphics.Color
 /**
  * 悬浮窗配色。
  *
- * 只做「浅色 / 深色」两套，不跟随 App 主题：
- * 悬浮窗是浮在**车机桌面**上的，背景可能是浅色地图也可能是深色壁纸，
- * 跟着 App 主题走反而会出现「深色 App 在浅色桌面上糊成一片」。
- * 用户按当时桌面的明暗自己选一套即可。
+ * 两套颜色取自原车媒体中心（BigsurMediaCenter）的白天 / 夜间色板：
+ * - 背景：`bg_color` 浅 `#FFFFFFFF` / 夜 `#FF2F3133`
+ * - 主文字：`color/main` 浅 `#FF00031F` / 夜 `#FFFFFFFF`
+ * - 歌词高亮/普通：`color_lyric_high` 浅 `#FF000000` / 夜 `#FFFFFFFF`，
+ *   `text_disable`（`main_disable`）浅 `#4D00031F` / 夜 `#4DFFFFFF`
+ * - 按钮选中态：`btn_selected` 浅 `#FF036CFF` / 夜 `#FFECFF4A`
+ *
+ * 是否用深色由 [PlayerOverlayConfig.followSystemTheme] 决定：
+ * 跟随系统时与原车插件一样，走 Android 的 `uiMode`（夜里系统会切到 night 配置）。
  */
 data class OverlayPalette(
     /** 卡片背景色（不含透明度） */
@@ -47,27 +52,34 @@ data class OverlayPalette(
     companion object {
 
         val DARK = OverlayPalette(
-            background = 0xFF111417.toInt(),
+            background = 0xFF2F3133.toInt(),
             stroke = 0x33FFFFFF,
-            title = 0xFFF5F5F5.toInt(),
+            title = 0xFFFFFFFF.toInt(),
             subtitle = 0xB3FFFFFF.toInt(),
-            lyricCurrent = 0xFFFFD166.toInt(),
-            lyricOther = 0x8AFFFFFF.toInt(),
-            icon = 0xE6FFFFFF.toInt(),
-            iconActive = 0xFFFFD166.toInt(),
+            // 原车 widget LyricView：lrcHighLightColor=color_lyric_high(#FFF)，
+            // lrcNormalColor=text_disable(#4DFFFFFF)
+            lyricCurrent = 0xFFFFFFFF.toInt(),
+            lyricOther = 0x4DFFFFFF,
+            // 原车控制按钮图标 primary_text_color(#FFF)
+            icon = 0xFFFFFFFF.toInt(),
+            // 原车选中态 icon_lyric_selected 使用 btn_selected(#ECFF4A)
+            iconActive = 0xFFECFF4A.toInt(),
             divider = 0x1FFFFFFF,
         )
 
         val LIGHT = OverlayPalette(
-            background = 0xFFF7F8FA.toInt(),
-            stroke = 0x1F000000,
-            title = 0xFF1A1C1E.toInt(),
-            subtitle = 0x991A1C1E.toInt(),
-            lyricCurrent = 0xFF1565C0.toInt(),
-            lyricOther = 0x991A1C1E.toInt(),
-            icon = 0xDE1A1C1E.toInt(),
-            iconActive = 0xFF1565C0.toInt(),
-            divider = 0x1A000000,
+            background = 0xFFFFFFFF.toInt(),
+            stroke = 0x1F00031F,
+            title = 0xFF00031F.toInt(),
+            subtitle = 0x9900031F.toInt(),
+            // color_lyric_high 浅色 #FF000000；text_disable = main_disable #4D00031F
+            lyricCurrent = 0xFF000000.toInt(),
+            lyricOther = 0x4D00031F,
+            // primary_text_color 浅色 #FF000000
+            icon = 0xFF000000.toInt(),
+            // btn_selected 浅色 #FF036CFF
+            iconActive = 0xFF036CFF.toInt(),
+            divider = 0x1400031F,
         )
 
         fun of(dark: Boolean): OverlayPalette = if (dark) DARK else LIGHT

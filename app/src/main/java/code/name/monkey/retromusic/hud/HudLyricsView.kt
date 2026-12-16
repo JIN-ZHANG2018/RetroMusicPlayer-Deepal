@@ -90,7 +90,8 @@ class HudLyricsView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun hasContent(): Boolean = lines.isNotEmpty()
+    fun hasContent(): Boolean =
+        lines.any { line -> line.split('\n').any { it.isNotBlank() } }
 
     /**
      * 渲染缩放系数。

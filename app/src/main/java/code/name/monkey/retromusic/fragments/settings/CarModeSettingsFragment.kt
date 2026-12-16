@@ -23,6 +23,8 @@ import androidx.fragment.app.Fragment
 import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.carmode.CarModeStore
 import code.name.monkey.retromusic.databinding.FragmentCarModeSettingsBinding
+import code.name.monkey.retromusic.overlay.PlayerOverlayConfigStore
+import code.name.monkey.retromusic.overlay.PlayerOverlayService
 import code.name.monkey.retromusic.util.PreferenceUtil
 import code.name.monkey.retromusic.views.BottomOverlayPadder
 import com.google.android.material.slider.Slider
@@ -84,6 +86,7 @@ class CarModeSettingsFragment : Fragment() {
             val context = context ?: return@setOnCheckedChangeListener
             if (CarModeStore.isEnabled(context) == checked) return@setOnCheckedChangeListener
             CarModeStore.setEnabled(context, checked)
+            refreshPlayerOverlay(context)
             // 只有界面重启，新的 densityDpi 才会作用到整棵视图树
             restartUi()
         }
@@ -102,6 +105,7 @@ class CarModeSettingsFragment : Fragment() {
             override fun onStopTrackingTouch(slider: Slider) {
                 val context = context ?: return
                 CarModeStore.setUiScale(context, slider.value)
+                refreshPlayerOverlay(context)
                 if (CarModeStore.isEnabled(context)) {
                     restartUi()
                 }
@@ -111,6 +115,7 @@ class CarModeSettingsFragment : Fragment() {
         binding.resetScaleButton.setOnClickListener {
             val context = context ?: return@setOnClickListener
             CarModeStore.setUiScale(context, CarModeStore.DEFAULT_SCALE)
+            refreshPlayerOverlay(context)
             if (CarModeStore.isEnabled(context)) {
                 restartUi()
             } else {
@@ -232,6 +237,17 @@ class CarModeSettingsFragment : Fragment() {
         val steps = ((value - CarModeStore.MIN_SCALE) / step).roundToInt()
         return (CarModeStore.MIN_SCALE + steps * step)
             .coerceIn(CarModeStore.MIN_SCALE, CarModeStore.MAX_SCALE)
+    }
+
+    /**
+     * 悬浮窗跑在 Service 里，不经过 CarModeHelper 的 density 包装，
+     * 自己读取车机模式开关与倍率；这里变更后通知它立即重算按钮/歌名字号。
+     */
+    private fun refreshPlayerOverlay(context: android.content.Context) {
+        val overlay = PlayerOverlayConfigStore.load(context)
+        if (overlay.enabled && PlayerOverlayService.canDrawOverlays(context)) {
+            PlayerOverlayService.refresh(context)
+        }
     }
 
     private fun restartUi() {

@@ -98,7 +98,13 @@ class PlayerOverlayLyricsView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun hasContent(): Boolean = lines.isNotEmpty()
+    fun hasContent(): Boolean =
+        lines.any { line -> line.split('\n').any { it.isNotBlank() } }
+
+    private companion object {
+        /** 原车未选中歌词 20sp / 选中歌词 26sp */
+        const val OTHER_LINE_RATIO = 20f / 26f
+    }
 
     private fun spToPx(sp: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, resources.displayMetrics)
@@ -122,18 +128,21 @@ class PlayerOverlayLyricsView(context: Context) : View(context) {
             if (parts.isEmpty()) continue
 
             if (parts.size == 1) {
+                // 对齐原车 LyricView：当前行 lrcTextSize（26sp），其余行
+                // lrcUnselectedTextSize（20sp），比例约 0.77
+                val size = if (isCurrent) textSizePx else textSizePx * OTHER_LINE_RATIO
                 drawSlot(
                     canvas = canvas,
                     text = parts[0],
                     centerY = slotCenterY,
                     maxWidth = w - paddingLeft - paddingRight,
-                    size = if (isCurrent) textSizePx * 1.04f else textSizePx * 0.92f,
+                    size = size,
                     color = if (isCurrent) currentColor else otherColor,
                     bold = isCurrent,
                 )
             } else {
                 // 双语：原文稍大，译文小一号，两排一起落在同一个槽位里
-                val primary = if (isCurrent) textSizePx * 0.86f else textSizePx * 0.78f
+                val primary = if (isCurrent) textSizePx * 0.86f else textSizePx * 0.86f * OTHER_LINE_RATIO
                 val secondary = primary * 0.74f
                 val gap = primary * 0.92f
                 drawSlot(

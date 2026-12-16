@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.annotation.CallSuper
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
@@ -31,6 +34,22 @@ abstract class AudioManagerPlayback(val context: Context) : Playback {
      */
     private var isDucked = false
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * 压低后若迟迟等不到恢复事件，兜底把音量抬回来。
+     *
+     * 车机不一定像手机那样在导航播报结束后补发 `AUDIOFOCUS_GAIN`，
+     * 没有这条兜底就可能一直卡在小声状态，用户只能杀进程。
+     */
+    private val restoreVolumeRunnable = Runnable {
+        if (isDucked) {
+            Log.i(TAG, "duck 超时未收到恢复事件，主动复位音量")
+            isDucked = false
+            setVolume(Volume.NORMAL)
+        }
+    }
+
     private fun duckLevel(): Float =
         PlaybackDuck.targetVolume(PreferenceUtil.duckOnNavigation, PreferenceUtil.duckLevel)
 
@@ -44,29 +63,49 @@ abstract class AudioManagerPlayback(val context: Context) : Playback {
         if (!isPlaying) return
         isDucked = true
         setVolume(duckLevel())
+        mainHandler.removeCallbacks(restoreVolumeRunnable)
+        mainHandler.postDelayed(restoreVolumeRunnable, MAX_DUCK_MS)
+    }
+
+    private fun restoreVolume() {
+        mainHandler.removeCallbacks(restoreVolumeRunnable)
+        isDucked = false
+        setVolume(Volume.NORMAL)
     }
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        // 车机的焦点事件和手机不完全一致（导航可能以「永久丢失」的形式下发），
+        // 留一条日志，现场 logcat 就能确认到底收到的是哪一种，不用再猜。
+        Log.i(
+            TAG,
+            "audioFocusChange=$focusChange duckEnabled=${PreferenceUtil.duckOnNavigation} " +
+                    "isPlaying=$isPlaying isDucked=$isDucked"
+        )
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN -> {
-                isDucked = false
                 if (!isPlaying && isPausedByTransientLossOfFocus) {
                     start()
                     callbacks?.onPlayStateChanged()
                     isPausedByTransientLossOfFocus = false
                 }
-                setVolume(Volume.NORMAL)
+                restoreVolume()
             }
 
             AudioManager.AUDIOFOCUS_LOSS -> {
-                // Lost focus for an unbounded amount of time: stop playback and release media playback
-                isDucked = false
-                if (!isAudioFocusEnabled) {
-                    pause()
-                    callbacks?.onPlayStateChanged()
+                if (PreferenceUtil.duckOnNavigation) {
+                    // 车机导航播报常常被系统映射成「永久丢失焦点」。
+                    // 旧逻辑在这个分支只把音量复位成正常值、也不暂停，
+                    // 表现就是「开关打开了但音量完全没变」。这里压下去继续放。
+                    duck()
+                } else {
+                    // 别人长期占用时也要先把音量复位，否则等它结束时我们会一直是小声
+                    isDucked = false
+                    if (!isAudioFocusEnabled) {
+                        pause()
+                        callbacks?.onPlayStateChanged()
+                    }
+                    setVolume(Volume.NORMAL)
                 }
-                // 别人长期占用时也要先把音量复位，否则等它结束时我们会一直是小声
-                setVolume(Volume.NORMAL)
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
@@ -165,6 +204,7 @@ abstract class AudioManagerPlayback(val context: Context) : Playback {
 
     @CallSuper
     override fun stop() {
+        mainHandler.removeCallbacks(restoreVolumeRunnable)
         abandonFocus()
         unregisterBecomingNoisyReceiver()
     }
@@ -184,5 +224,12 @@ abstract class AudioManagerPlayback(val context: Context) : Playback {
 
         /** The volume we set the media player when we have audio focus.  */
         const val NORMAL = 1.0f
+    }
+
+    private companion object {
+        const val TAG = "AudioFocus"
+
+        /** 压低状态的最长持续时间，超过就兜底恢复，避免卡在小声 */
+        const val MAX_DUCK_MS = 90_000L
     }
 }
